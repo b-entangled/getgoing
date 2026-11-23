@@ -1,5 +1,6 @@
 // Command buildsite renders this repository's markdown — every design
-// pattern, concept, mistake, runtime internal and composed design —
+// pattern, concept, mistake, runtime internal, application guide and
+// composed design —
 // into one self-contained interactive HTML page: sidebar navigation,
 // scrollspy table of contents, instant search, category filters,
 // highlighted code with copy buttons, interactive composition diagrams
@@ -69,7 +70,15 @@ var manifest = []docSpec{
 	{"database/DESIGNS.md", "Designs"},
 	{"distributed/README.md", "Distributed"},
 	{"distributed/DESIGNS.md", "Distributed"},
+	{"application/README.md", "Application design"},
+	{"application/DESIGNS.md", "Application design"},
+	{"application/GEOLOCATION.md", "Geospatial"},
+	{"application/REDIS_STREAMS.md", "Redis and queues"},
+	{"application/MEDIA.md", "Media systems"},
+	{"application/SCALE_PATTERNS.md", "Application scaling"},
+	{"application/MICROSERVICES.md", "Microservices"},
 	{"rl/BASICS.md", "RL"},
+	{"rl/ROBOTICS_ENGINEERING.md", "Robotics"},
 	{"rl/MUJOCO.md", "RL"},
 	{"rl/README.md", "RL"},
 	{"rl/ROBOTICS.md", "RL"},

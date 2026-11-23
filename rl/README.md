@@ -10,7 +10,9 @@ it. This section is a reference for the deep version — policies and
 value functions as neural networks in PyTorch — for engineers who want
 to know what each algorithm is, what it costs and where it breaks.
 For a practical path from simulation to a hardware deployment, see the
-[physical robotics guide](ROBOTICS.md).
+[physical robotics guide](ROBOTICS.md). Geometry and state-estimation
+foundations—coordinate frames, kinematics and SLAM—are in
+[robotics engineering](ROBOTICS_ENGINEERING.md).
 
 Every entry below carries the same five labels, in the same order, every
 time: the need that justifies the method (**Why.**), a precise definition

@@ -16,7 +16,9 @@ interfaces to the specific robot and its manufacturer documentation.
 
 For a hands-on MuJoCo workflow—including MJCF/URDF modeling, dynamics and
 controller calibration, Gymnasium integration, and sim-to-real testing—see
-the [MuJoCo robot-modeling guide](MUJOCO.md).
+the [MuJoCo robot-modeling guide](MUJOCO.md). For the geometry beneath
+robot models and state estimates—frames, kinematics, Jacobians and SLAM—see
+[robotics engineering](ROBOTICS_ENGINEERING.md).
 
 ## 1. Where RL fits in a robot control stack
 

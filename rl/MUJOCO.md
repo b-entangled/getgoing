@@ -12,6 +12,8 @@ does not prove that a policy will transfer.
 
 For RL vocabulary, start with [RL basics](BASICS.md). For broader policy,
 safety and deployment design, see [deep RL for physical robots](ROBOTICS.md).
+For coordinate frames, kinematics and SLAM fundamentals, see
+[robotics engineering](ROBOTICS_ENGINEERING.md).
 
 ## 1. What MuJoCo contributes
 

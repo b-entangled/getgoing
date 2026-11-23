@@ -13,7 +13,8 @@ plus five companion collections: [`concepts/`](concepts/README.md)
 their fixes), [`internals/`](internals/README.md) (runtime behaviour,
 measured), [`sdesign/`](sdesign/README.md) (system-design building
 blocks) and [`distributed/`](distributed/README.md) (distributed-system
-mechanisms).
+mechanisms). The [`application/`](application/README.md) guides apply those
+ideas to common product scaling problems and end-to-end designs.
 
 74 documented packages in total — 28 pattern packages, each with a different
 domain, and 46 companion packages — each with a package doc comment and a
@@ -32,6 +33,13 @@ Guides and focused tutorials cover the rest —
 [network internals](linux/NETWORKING.md), [DMA](linux/DMA.md), and
 [disk management](linux/DISK.md),
 [database](database/README.md), [gpu](gpu/README.md),
+[application scaling](application/README.md),
+[location-data collection, storage and analysis](application/GEOLOCATION.md),
+[Redis queues and Streams](application/REDIS_STREAMS.md),
+[image storage and video streaming](application/MEDIA.md),
+[million-user scaling patterns](application/SCALE_PATTERNS.md),
+[microservices concepts and trade-offs](application/MICROSERVICES.md),
+[application design walkthroughs](application/DESIGNS.md),
 [compilers](compilers/README.md) (with a [Go DSL/compiler/assembler tutorial](compilers/BUILDING_A_LANGUAGE.md)),
 [program execution](execution/README.md),
 [web services](webservices/README.md), [Rust](rust/README.md),
@@ -48,7 +56,9 @@ policy-gradient, actor–critic, model-based, offline, and imitation-learning
 algorithms. Its [physical robotics companion](rl/ROBOTICS.md) walks through
 task design, simulation-to-real transfer, deployment boundaries, and staged
 hardware evaluation. The hands-on [MuJoCo guide](rl/MUJOCO.md) covers robot
-modeling, calibration, RL environment construction and sim-to-real testing.
+modeling, calibration, RL environment construction and sim-to-real testing;
+[robotics engineering](rl/ROBOTICS_ENGINEERING.md) covers coordinate frames,
+kinematics and SLAM.
 
 For a fundamentals-to-advanced order across **all** learning documents,
 including [Go basics](concepts/BASICS.md), follow
@@ -257,6 +267,7 @@ internals/      runtime behaviour, measured  (10 packages)
 compilers/      compiler reference + minilang compiler/assembler
 sdesign/        system-design blocks         (9 packages + DESIGNS)
 distributed/    distributed mechanisms       (8 packages + DESIGNS)
+application/    application scaling problems  (guides + DESIGNS)
 agentictools/   the instruments, in prose    (graphify, Obsidian, Soup, REA)
 ```
 

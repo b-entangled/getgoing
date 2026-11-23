@@ -78,6 +78,8 @@ that larger architectures have to work within.
    caches, rate limits, metrics and pools.
 6. [Design patterns decision record](adr/0001-golang-design-patterns.md)
    — why this repository adopts or changes the classic patterns.
+7. [Location data](application/GEOLOCATION.md) — sensor collection,
+   geospatial storage, nearby search, geofences and analytics.
 
 ## 4. Composed and distributed systems
 
@@ -96,6 +98,20 @@ it.
    elections, replication and coordination.
 6. [Distributed-system designs](distributed/DESIGNS.md) — compose those
    mechanisms into services.
+7. [Application scaling problems](application/README.md) — usernames,
+   feeds, comments, search, caching, queues and failure handling.
+8. [Application design walkthroughs](application/DESIGNS.md) — compose the
+   database, outbox, search and feed paths into complete product features.
+9. [Application location data](application/GEOLOCATION.md) — collect,
+   store, query and analyse time-stamped location observations.
+10. [Redis queues and Streams](application/REDIS_STREAMS.md) — worker groups,
+   pending recovery, idempotency, retention and durability trade-offs.
+11. [Image storage and video streaming](application/MEDIA.md) — object
+   storage, image processing, adaptive video delivery and realtime media.
+12. [Scaling patterns by application workload](application/SCALE_PATTERNS.md)
+    — social, commerce, chat, SaaS, location, media and analytics workloads.
+13. [Microservices concepts and trade-offs](application/MICROSERVICES.md) —
+    boundaries, communication, transactions, resilience and operations.
 
 ## 5. Machine learning and model-serving systems
 
@@ -106,15 +122,17 @@ fundamentals to serving and agent tooling.
    interaction, reward and return, policies, values and exploration.
 2. [Deep reinforcement learning](rl/README.md) — algorithm families,
    optimization, PyTorch implementations and preference learning.
-3. [MuJoCo robot modeling for RL](rl/MUJOCO.md) — model a robot, match its
+3. [Robotics engineering foundations](rl/ROBOTICS_ENGINEERING.md) — frames,
+   forward/inverse kinematics, Jacobians and SLAM.
+4. [MuJoCo robot modeling for RL](rl/MUJOCO.md) — model a robot, match its
    controller and sensors, train in simulation, and evaluate sim-to-real.
-4. [Deep RL for physical robots](rl/ROBOTICS.md) — task formulation,
+5. [Deep RL for physical robots](rl/ROBOTICS.md) — task formulation,
    algorithm selection, simulation-to-real transfer and deployment.
-5. [Large language models](llm/README.md) — transformers, training,
+6. [Large language models](llm/README.md) — transformers, training,
    fine-tuning, inference, memory and deployment.
-6. [vLLM serving guide](llm/vllm.md) — engine internals, KV-cache sizing,
+7. [vLLM serving guide](llm/vllm.md) — engine internals, KV-cache sizing,
    metrics, optimization and deployment.
-7. [Agentic tools](agentictools/README.md) — tools for working with,
+8. [Agentic tools](agentictools/README.md) — tools for working with,
    documenting and investigating software and models.
 
 ## Companion: Android reader

@@ -106,15 +106,22 @@ func (l *Log) Sync() error {
 }
 
 // Replay reads every record in order and passes it to fn. Returning a
-// non-nil error from fn stops the replay and is passed through. Replay
-// only ever sees frames Open already validated.
-func (l *Log) Replay(fn func(record []byte) error) error {
+// non-nil error from fn stops the replay and is passed through. However
+// the replay ends, the write position returns to the end of the log, so
+// a later Append can never overwrite existing records. fn runs with the
+// log's mutex held and must not call back into the Log.
+func (l *Log) Replay(fn func(record []byte) error) (err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	if _, err := l.f.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("wal: replay seek: %w", err)
 	}
+	defer func() {
+		if _, serr := l.f.Seek(0, io.SeekEnd); serr != nil {
+			err = errors.Join(err, fmt.Errorf("wal: restore append position: %w", serr))
+		}
+	}()
 	for {
 		record, err := readFrame(l.f)
 		if err == io.EOF {

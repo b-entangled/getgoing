@@ -31,11 +31,26 @@ try {
   <a class="brand" href="#doc-readme">learnings<span class="brand-light">/guide</span></a>
   <div class="search-wrap">
     <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
-    <input id="search" type="search" placeholder="Search systems, concepts, protocols…" autocomplete="off" spellcheck="false" aria-label="Search the guide" aria-expanded="false" role="combobox" aria-controls="palette">
+    <input id="search" type="search" placeholder="Search all guides…" autocomplete="off" spellcheck="false" aria-label="Search the guide" aria-expanded="false" role="combobox" aria-controls="palette-list" aria-autocomplete="list">
     <kbd class="search-kbd" id="search-kbd">/</kbd>
-    <div class="palette" id="palette" hidden role="listbox" aria-label="Search results"></div>
+    <div class="palette" id="palette" hidden>
+      <div class="palette-bar">
+        <div class="palette-scopes" role="group" aria-label="Search scope">
+          <button type="button" class="palette-scope is-active" data-scope="all" aria-pressed="true">All guides</button>
+          <button type="button" class="palette-scope" data-scope="doc" aria-pressed="false">This guide</button>
+        </div>
+        <span class="palette-count" id="palette-count" role="status"></span>
+      </div>
+      <div class="palette-list" id="palette-list" role="listbox" aria-label="Search results"></div>
+      <div class="palette-foot" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>Enter</kbd> open <kbd>Esc</kbd> close · "quotes" match a phrase</div>
+    </div>
   </div>
   <div class="topbar-stats" aria-hidden="true">{{Stats}}</div>
+  <div class="reading-tools" role="group" aria-label="Reading controls">
+    <button class="icon-btn" id="font-down" type="button" aria-label="Smaller text" title="Smaller text (-)">A−</button>
+    <button class="icon-btn" id="font-up" type="button" aria-label="Larger text" title="Larger text (+)">A+</button>
+    <button class="icon-btn" id="focus-toggle" type="button" aria-label="Focus mode" aria-pressed="false" title="Focus mode (z)">⛶</button>
+  </div>
   <button class="icon-btn progress-toggle" id="progress-toggle" type="button" aria-label="Open learning progress" aria-haspopup="dialog" aria-controls="progress-panel" title="Learning progress"><span aria-hidden="true">✓</span><span id="progress-mini">0/{{DocCount}}</span></button>
   <button class="icon-btn" id="listen-toggle" aria-label="Listen to this page" title="Listen (s)">♪</button>
   <button class="icon-btn" id="theme-toggle" aria-label="Toggle colour theme" title="Toggle theme (t)">◐</button>
@@ -46,6 +61,8 @@ try {
   <aside class="sidebar" id="sidebar" aria-label="Documents">
     <nav aria-label="Guide contents">
       <div class="nav-head">Contents <span class="nav-count">{{DocCount}} docs</span></div>
+      <input class="nav-filter" id="nav-filter" type="search" placeholder="Filter guide titles…" aria-label="Filter guide titles" autocomplete="off">
+      <p class="nav-empty" id="nav-empty" hidden>No guide title matches. <button type="button" class="link-btn" id="nav-search-all">Search the full text</button></p>
       {{Nav}}
     </nav>
     <div class="sidebar-foot">generated {{Generated}} · <code>make site</code></div>
@@ -60,8 +77,13 @@ try {
       <div class="hero-stats">
         <div class="hero-stat"><b>{{DocCount}}</b><span>documents</span></div>
         <div class="hero-stat"><b>{{SectionCount}}</b><span>sections</span></div>
-        <div class="hero-stat"><b>4</b><span>ways to explore</span></div>
+        <div class="hero-stat"><b>~{{Hours}}h</b><span>of reading</span></div>
         <div class="hero-stat hero-hint"><b>/</b><span>press to search</span></div>
+      </div>
+      <div class="hero-actions">
+        <a class="hero-btn is-primary" href="#doc-learning-path">Follow the learning path</a>
+        <a class="hero-btn" id="hero-resume" href="#doc-readme" hidden></a>
+        <button class="hero-btn" id="hero-search" type="button">Search the guides</button>
       </div>
     </section>
 
@@ -104,7 +126,9 @@ try {
   <div class="help-card">
     <div class="help-head"><h2>Keyboard shortcuts</h2><button type="button" class="icon-btn" id="help-close" aria-label="Close">✕</button></div>
     <dl class="help-grid">
-      <dt><kbd>/</kbd></dt><dd>Focus search</dd>
+      <dt><kbd>/</kbd> <kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>Search every guide</dd>
+      <dt><kbd>-</kbd> <kbd>+</kbd></dt><dd>Smaller / larger text</dd>
+      <dt><kbd>z</kbd></dt><dd>Focus mode (hide side panels)</dd>
       <dt><kbd>Esc</kbd></dt><dd>Clear search / close overlays</dd>
       <dt><kbd>p</kbd></dt><dd>Open learning progress</dd>
       <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next / previous document</dd>
@@ -150,6 +174,9 @@ try {
     <button class="player-btn" id="p-voice-test" type="button" title="Hear this voice" aria-label="Preview voice">🔊</button>
   </div>
 </div>
+
+<button class="fab fab-top" id="to-top" type="button" aria-label="Back to the top of this guide" title="Top of this guide" hidden>↑</button>
+<button class="fab fab-toc" id="toc-toggle" type="button" aria-controls="toc" aria-expanded="false" hidden>On this page</button>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 

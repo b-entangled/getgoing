@@ -26,6 +26,8 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+      - name: Check code, documentation links and search
+        run: make check
       - name: Build interactive learning guide
         run: go run ./tools/buildsite -out _site/index.html
       - name: Upload Pages artifact

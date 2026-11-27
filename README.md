@@ -50,6 +50,13 @@ documents the four instruments these notes are read, written, trained
 and inspected with. The [`android/`](android/README.md) project packages
 the interactive field guide as an offline Android reader.
 
+New to systems? Five fundamentals guides give the background the rest
+assumes: [data representation](concepts/DATA_REPRESENTATION.md),
+[algorithms and capacity estimation](concepts/ALGORITHMS.md),
+[durability and crash consistency](concepts/DURABILITY.md),
+[transactions and isolation](concepts/TRANSACTIONS.md) and
+[distributed systems fundamentals](distributed/FUNDAMENTALS.md).
+
 Start with [reinforcement learning basics](rl/BASICS.md), then use the
 [deep reinforcement learning reference](rl/README.md) for major value-based,
 policy-gradient, actor–critic, model-based, offline, and imitation-learning
@@ -65,6 +72,26 @@ including [Go basics](concepts/BASICS.md), follow
 [`LEARNING_PATH.md`](LEARNING_PATH.md). It groups the material by
 prerequisites and includes suggested paths for application, systems, LLM
 inference and agent engineering.
+
+## Reading the guide
+
+- **Search** (`/` or `Ctrl`+`K`) covers headings, text and code in every
+  guide, with snippets. Quote words to match a phrase, switch to *This
+  guide* to narrow, and accept the suggestion when you mistype.
+- **Follow the order** with the previous and next links under each guide,
+  which follow the sidebar from foundations upward.
+- **Adjust reading** with `-` and `+` for text size, `z` for focus mode,
+  and *On this page* for the outline on narrow screens.
+- **Resume** from the *Continue* button; progress stays on your device.
+
+## Editing the guides
+
+Add a new markdown file to the manifest in
+[`tools/buildsite/main.go`](tools/buildsite/main.go), keeping each
+category together, and to [`LEARNING_PATH.md`](LEARNING_PATH.md). Run
+`make docs-check`: it fails on a broken link or heading anchor, a
+malformed table or an unlisted guide. It also runs the search tests when
+Node.js is installed. CI runs `make check` before publishing.
 
 ## Run it
 

@@ -58,103 +58,185 @@
 
   const search = $("#search");
   const palette = $("#palette");
+  const paletteList = $("#palette-list");
+  const paletteCount = $("#palette-count");
   let results = [];
   let active = -1;
+  let scope = "all";
+  let lastTerms = [];
 
   const escapeHTML = (s) =>
     s.replace(/[&<>"]/g, (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+  /* escape and highlight in one pass, so a term can never match inside
+     markup or an entity */
   const markMatch = (text, terms) => {
-    let out = escapeHTML(text);
-    for (const t of terms) {
-      if (!t) continue;
-      const i = out.toLowerCase().indexOf(t);
-      if (i < 0) continue;
-      out =
-        out.slice(0, i) + "<mark>" + out.slice(i, i + t.length) + "</mark>" + out.slice(i + t.length);
+    let out = "";
+    let at = 0;
+    for (const [from, to] of GuideSearch.matchRanges(text, terms)) {
+      out += escapeHTML(text.slice(at, from)) + "<mark>" + escapeHTML(text.slice(from, to)) + "</mark>";
+      at = to;
     }
-    return out;
+    return out + escapeHTML(text.slice(at));
   };
 
-  const score = (hay, terms) => {
-    let total = 0;
-    for (const t of terms) {
-      const i = hay.indexOf(t);
-      if (i < 0) return -1;
-      total += i === 0 ? 60 : hay.slice(Math.max(0, i - 1)).startsWith(" " + t) ? 40 : 15;
-    }
-    return total;
-  };
-
-  const runSearch = (q) => {
-    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!terms.length) return [];
-    const hits = [];
+  /* one entry per section: a heading and the content up to the next */
+  const sectionEntries = () => {
+    const entries = [];
     for (const d of docs) {
-      const dHay = (d.title + " " + d.category + " " + d.file).toLowerCase();
-      const dScore = score(dHay, terms);
-      if (dScore >= 0) {
-        hits.push({ id: d.id, title: d.title, doc: d.file, cat: d.category, score: dScore + 80 });
-      }
-      for (const h of d.headings) {
-        const s = score((h.text + " " + d.title).toLowerCase(), terms);
-        if (s < 0) continue;
-        hits.push({
-          id: h.id,
-          title: h.text,
-          doc: d.title,
-          cat: d.category,
-          score: s + (h.level === 2 ? 30 : h.level === 3 ? 18 : 8),
-        });
+      let cur = null;
+      const open = (id, heading, level) => {
+        cur = { id, heading, level, docId: d.id, docTitle: d.title, category: d.category, parts: [], codeParts: [] };
+        entries.push(cur);
+      };
+      open(d.id, d.title, 1);
+      for (const el of d.el.children) {
+        if (el.matches(".doc-head, .source-panel, .doc-pager, h1")) continue;
+        if (el.matches("h2, h3, h4")) {
+          open(el.id, cleanHeading(el), Number(el.tagName[1]));
+        } else if (el.matches("pre")) {
+          const code = el.querySelector("code");
+          cur.codeParts.push((code || el).textContent);
+        } else if (el.matches("ul, ol, .table-wrap")) {
+          $$("li, th, td", el).forEach((item) => cur.parts.push(item.textContent));
+        } else if (el.matches("figure")) {
+          $$(".node-main, .node-note", el).forEach((item) => cur.parts.push(item.textContent));
+        } else {
+          cur.parts.push(el.textContent);
+        }
       }
     }
-    hits.sort((a, b) => b.score - a.score);
-    return hits.slice(0, 40);
+    return entries.map(({ parts, codeParts, ...e }) => ({
+      ...e,
+      text: parts.join(" ").replace(/\s+/g, " ").trim(),
+      code: codeParts.join(" ").replace(/\s+/g, " ").trim(),
+    }));
+  };
+
+  /* built on first use, before copy buttons would matter to the text */
+  let index = null;
+  const searchIndex = () => index || (index = GuideSearch.buildIndex(sectionEntries()));
+
+  const recentKey = "guide-recent-searches";
+  const readRecent = () => {
+    try {
+      const v = JSON.parse(localStorage.getItem(recentKey) || "[]");
+      return Array.isArray(v) ? v.filter((s) => typeof s === "string").slice(0, 6) : [];
+    } catch (_) { return []; }
+  };
+  const rememberSearch = (q) => {
+    if (!q) return;
+    const next = [q].concat(readRecent().filter((s) => s !== q)).slice(0, 6);
+    try { localStorage.setItem(recentKey, JSON.stringify(next)); } catch (_) {}
+  };
+
+  const starters = ["isolation levels", "consistent hashing", "page cache", "goroutine leak", "KV cache", "backpressure"];
+
+  const queryButtons = (label, items) =>
+    items.length
+      ? '<div class="palette-group">' + label + '</div><div class="palette-queries">' +
+        items.map((q) => '<button type="button" class="palette-query" data-query="' + escapeHTML(q) + '">' + escapeHTML(q) + "</button>").join("") +
+        "</div>"
+      : "";
+
+  const showPalette = () => {
+    palette.hidden = false;
+    search.setAttribute("aria-expanded", "true");
+  };
+
+  const syncActive = () => {
+    $$(".palette-item", paletteList).forEach((el, i) => {
+      el.classList.toggle("is-active", i === active);
+      el.setAttribute("aria-selected", String(i === active));
+      if (i === active) el.scrollIntoView({ block: "nearest" });
+    });
+    if (active >= 0) search.setAttribute("aria-activedescendant", "hit-" + active);
+    else search.removeAttribute("aria-activedescendant");
   };
 
   const renderPalette = () => {
     const q = search.value.trim();
     if (!q) {
-      palette.hidden = true;
-      search.setAttribute("aria-expanded", "false");
+      results = [];
+      active = -1;
+      paletteCount.textContent = "";
+      paletteList.innerHTML = queryButtons("Recent", readRecent()) + queryButtons("Try", starters);
+      syncActive();
+      showPalette();
       return;
     }
-    results = runSearch(q);
+    const docId = scope === "doc" ? activeDocId || "" : "";
+    const found = GuideSearch.search(searchIndex(), q, { docId });
+    results = found.results;
+    lastTerms = found.terms;
     active = results.length ? 0 : -1;
+    paletteCount.textContent = found.total
+      ? (found.total > results.length ? "top " + results.length + " of " : "") + found.total + (found.total === 1 ? " section" : " sections")
+      : "no matches";
     if (!results.length) {
-      palette.innerHTML = '<div class="palette-empty">No matches for "' + escapeHTML(q) + '"</div>';
+      const fix = GuideSearch.suggest(searchIndex(), q);
+      paletteList.innerHTML =
+        '<div class="palette-empty">No section contains all of “' + escapeHTML(q) + "”" +
+        (scope === "doc" ? " in this guide" : "") + ". Try fewer words" +
+        (scope === "doc" ? " or search all guides." : ".") + "</div>" +
+        queryButtons("Did you mean", fix ? [fix] : []);
     } else {
-      const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-      palette.innerHTML = results
+      paletteList.innerHTML = results
         .map(
           (r, i) =>
-            '<button type="button" class="palette-item' +
-            (i === active ? " is-active" : "") +
-            '" role="option" data-target="' + escapeHTML(r.id) + '" data-i="' + i + '">' +
-            '<span class="p-title">' + markMatch(r.title, terms) + "</span>" +
-            '<span class="p-doc">' + escapeHTML(r.cat) + " · " + escapeHTML(r.doc) + "</span>" +
+            '<button type="button" class="palette-item" role="option" id="hit-' + i + '" data-i="' + i + '">' +
+            '<span class="p-title">' + markMatch(r.heading, lastTerms) + "</span>" +
+            '<span class="p-doc">' + escapeHTML(r.category) + (r.level > 1 ? " › " + escapeHTML(r.docTitle) : "") + "</span>" +
+            (r.snippet ? '<span class="p-snippet">' + markMatch(r.snippet, lastTerms) + "</span>" : "") +
             "</button>"
         )
         .join("");
     }
-    palette.hidden = false;
-    search.setAttribute("aria-expanded", "true");
+    paletteList.scrollTop = 0;
+    syncActive();
+    showPalette();
   };
 
   const closePalette = () => {
     palette.hidden = true;
     search.setAttribute("aria-expanded", "false");
+    search.removeAttribute("aria-activedescendant");
     active = -1;
   };
 
   const moveActive = (delta) => {
     if (!results.length) return;
     active = (active + delta + results.length) % results.length;
-    $$(".palette-item", palette).forEach((el, i) => {
-      el.classList.toggle("is-active", i === active);
-      if (i === active) el.scrollIntoView({ block: "nearest" });
-    });
+    syncActive();
+  };
+
+  /* mark the matched words in the section the reader jumped to */
+  const canHighlight = typeof Highlight === "function" && typeof CSS !== "undefined" && Boolean(CSS.highlights);
+  const clearHighlights = () => { if (canHighlight) CSS.highlights.delete("search-hit"); };
+  const highlightSection = (target, terms) => {
+    clearHighlights();
+    if (!canHighlight || !terms.length) return;
+    const heading = /^H[1-4]$/.test(target.tagName);
+    const nodes = heading ? [target] : Array.from(target.children).filter((el) => !el.matches(".doc-pager, .source-panel"));
+    if (heading) {
+      for (let el = target.nextElementSibling; el && !el.matches("h1, h2, h3, h4, .doc-pager"); el = el.nextElementSibling) {
+        if (!el.matches(".source-panel")) nodes.push(el);
+      }
+    }
+    const ranges = [];
+    for (const node of nodes) {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text && ranges.length < 200; text = walker.nextNode()) {
+        for (const [from, to] of GuideSearch.matchRanges(text.data, terms)) {
+          const range = document.createRange();
+          range.setStart(text, from);
+          range.setEnd(text, to);
+          ranges.push(range);
+        }
+      }
+    }
+    CSS.highlights.set("search-hit", new Highlight(...ranges));
   };
 
   const goTo = (id) => {
@@ -162,25 +244,67 @@
     search.blur();
     const target = document.getElementById(id);
     if (!target) return;
-    location.hash = "#" + id;
+    const owner = target.closest(".doc");
+    if (owner && owner.classList.contains("is-filtered-out")) applyFilter("*");
     if (mobileNavOpen()) closeNav();
+    if (location.hash === "#" + id) target.scrollIntoView();
+    else location.hash = "#" + id;
   };
 
-  search.addEventListener("input", () => {
+  const openResult = (i) => {
+    const r = results[i];
+    if (!r) return;
+    const terms = lastTerms;
+    rememberSearch(search.value.trim());
+    goTo(r.id);
+    const target = document.getElementById(r.id);
+    if (target) highlightSection(target, terms);
+  };
+
+  const focusSearch = () => {
+    search.focus();
+    search.select();
     renderPalette();
-    filterSidebar(search.value.trim());
+  };
+
+  const setScope = (next) => {
+    scope = next;
+    $$(".palette-scope", palette).forEach((b) => {
+      const on = b.dataset.scope === next;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    renderPalette();
+  };
+
+  let searchTimer = 0;
+  search.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { searchTimer = 0; renderPalette(); }, 70);
   });
+  search.addEventListener("focus", renderPalette);
+
+  const flushSearch = () => {
+    if (!searchTimer) return;
+    clearTimeout(searchTimer);
+    searchTimer = 0;
+    renderPalette();
+  };
 
   search.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { e.preventDefault(); moveActive(1); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); moveActive(-1); }
+    if (e.key === "ArrowDown") { e.preventDefault(); flushSearch(); moveActive(1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); flushSearch(); moveActive(-1); }
     else if (e.key === "Enter") {
-      if (active >= 0 && results[active]) { e.preventDefault(); goTo(results[active].id); }
+      e.preventDefault();
+      flushSearch();
+      openResult(active);
     } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
       if (search.value) {
         search.value = "";
+        clearHighlights();
         renderPalette();
-        filterSidebar("");
       } else {
         closePalette();
         search.blur();
@@ -188,14 +312,23 @@
     }
   });
 
-  palette.addEventListener("mousedown", (e) => {
+  /* keep focus in the input while the pointer works in the palette */
+  palette.addEventListener("mousedown", (e) => e.preventDefault());
+  palette.addEventListener("click", (e) => {
     const item = e.target.closest(".palette-item");
-    if (!item) return;
-    e.preventDefault();
-    goTo(item.dataset.target);
+    if (item) { openResult(Number(item.dataset.i)); return; }
+    const query = e.target.closest(".palette-query");
+    if (query) { search.value = query.dataset.query; renderPalette(); return; }
+    const button = e.target.closest(".palette-scope");
+    if (button) setScope(button.dataset.scope);
   });
 
-  search.addEventListener("blur", () => setTimeout(closePalette, 120));
+  /* close when focus leaves the whole search widget */
+  const searchWrap = search.closest(".search-wrap");
+  searchWrap.addEventListener("focusout", (e) => {
+    if (!searchWrap.contains(e.relatedTarget)) closePalette();
+  });
+  $("#hero-search").addEventListener("click", focusSearch);
 
   /* ---------------- category chips ---------------- */
 
@@ -211,7 +344,7 @@
     filterMeta.hidden = cat === "*";
     if (cat !== "*") {
       const n = docs.filter((d) => d.category === cat).length;
-      filterCount.textContent = n + " of " + docs.length + " sections";
+      filterCount.textContent = n + " of " + docs.length + " guides";
       const act = chips.find((c) => c.dataset.cat === cat);
       if (act) act.scrollIntoView({ inline: "center", block: "nearest" });
     }
@@ -232,26 +365,35 @@
   chips.forEach((c) => c.addEventListener("click", () => applyFilter(c.dataset.cat)));
   clearFilter.addEventListener("click", () => applyFilter("*"));
 
-  /* ---------------- sidebar filter (search) ---------------- */
+  /* ---------------- sidebar title filter ---------------- */
 
   const navDocs = $$(".nav-doc");
+  const navFilter = $("#nav-filter");
+  const navEmpty = $("#nav-empty");
 
   const filterSidebar = (q) => {
-    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-    navDocs.forEach((nd) => {
-      if (!terms.length) {
-        nd.classList.remove("is-filtered-out");
-        return;
-      }
-      const hay = nd.textContent.toLowerCase();
-      nd.classList.toggle("is-filtered-out", !terms.every((t) => hay.includes(t)));
-    });
+    const terms = GuideSearch.parseQuery(q).map((t) => t.text);
+    $("#sidebar").classList.toggle("is-filtering", terms.length > 0);
+    let shown = 0;
     $$(".nav-group").forEach((g) => {
-      if (!terms.length) { g.classList.remove("is-filtered-out"); return; }
-      const visible = $$(".nav-doc:not(.is-filtered-out)", g).length > 0;
-      g.classList.toggle("is-filtered-out", !visible);
+      let visible = 0;
+      $$(".nav-doc", g).forEach((nd) => {
+        const hay = GuideSearch.fold(g.dataset.category + " " + $(".nav-doc-name", nd).textContent);
+        const match = terms.every((t) => hay.includes(t));
+        nd.classList.toggle("is-title-hidden", !match);
+        if (match) visible++;
+      });
+      g.classList.toggle("is-title-hidden", visible === 0);
+      shown += visible;
     });
+    navEmpty.hidden = shown > 0;
   };
+  navFilter.addEventListener("input", () => filterSidebar(navFilter.value));
+  $("#nav-search-all").addEventListener("click", () => {
+    search.value = navFilter.value;
+    closeNav();
+    search.focus();
+  });
 
   /* ---------------- nav groups & mobile drawer ---------------- */
 
@@ -260,9 +402,16 @@
       const g = btn.closest(".nav-group");
       if (g.classList.contains("is-leaf")) return;
       const collapsed = g.classList.toggle("is-collapsed");
+      delete g.dataset.autoOpened;
       btn.setAttribute("aria-expanded", String(!collapsed));
     })
   );
+
+  const setGroupOpen = (g, open) => {
+    g.classList.toggle("is-collapsed", !open);
+    $(".nav-group-head", g).setAttribute("aria-expanded", String(open));
+  };
+  $$(".nav-group:not(.is-leaf)").forEach((g) => setGroupOpen(g, false));
 
   const sidebar = $("#sidebar");
   const backdrop = $("#backdrop");
@@ -318,16 +467,28 @@
     if (activeDocId === d.id) return;
     activeDocId = d.id;
     lastDocId = d.id;
-    try { localStorage.setItem("guide-last-doc", d.id); } catch (_) {}
+    /* while the hero is on screen the reader has not started yet */
+    if (window.scrollY > 200) {
+      try { localStorage.setItem("guide-last-doc", d.id); } catch (_) {}
+    }
     navDocs.forEach((n) => n.classList.toggle("is-current", n.dataset.doc === d.id));
     const nd = navDocs.find((n) => n.dataset.doc === d.id);
     if (nd) {
       const group = nd.closest(".nav-group");
+      $$(".nav-group[data-auto-opened]").forEach((other) => {
+        if (other !== group) { setGroupOpen(other, false); delete other.dataset.autoOpened; }
+      });
       if (group && group.classList.contains("is-collapsed")) {
-        group.classList.remove("is-collapsed");
-        group.querySelector(".nav-group-head").setAttribute("aria-expanded", "true");
+        setGroupOpen(group, true);
+        group.dataset.autoOpened = "true";
       }
-      nd.scrollIntoView({ block: "nearest" });
+      /* scroll only the sidebar, never the page */
+      const scroller = nd.closest("nav");
+      const box = scroller.getBoundingClientRect();
+      const item = nd.getBoundingClientRect();
+      if (item.top < box.top + 90 || item.bottom > box.bottom) {
+        scroller.scrollTop += item.top - box.top - box.height / 3;
+      }
     }
     tocBody.innerHTML = d.headings
       .map(
@@ -342,10 +503,25 @@
   const setActiveHeading = (id) => {
     if (activeHeadingId === id) return;
     activeHeadingId = id;
-    $$(".toc-body a").forEach((a) => a.classList.toggle("is-active", a.dataset.heading === id));
+    /* the hero is on screen at the top: do not overwrite the saved place */
+    if (window.scrollY > 200) {
+      try { localStorage.setItem("guide-last-heading", id || ""); } catch (_) {}
+    }
+    $$(".toc-body a").forEach((a) => {
+      const on = a.dataset.heading === id;
+      a.classList.toggle("is-active", on);
+      if (on) {
+        const box = a.closest(".toc").getBoundingClientRect();
+        const item = a.getBoundingClientRect();
+        if (item.top < box.top + 30 || item.bottom > box.bottom - 30) {
+          a.closest(".toc").scrollTop += item.top - box.top - box.height / 2;
+        }
+      }
+    });
   };
 
   const progress = $("#progress");
+  const toTop = $("#to-top");
 
   const refresh = () => {
     const docH = document.documentElement.scrollHeight - window.innerHeight;
@@ -366,6 +542,7 @@
       if (h.el.getBoundingClientRect().top <= off + 8) cur = h;
     }
     setActiveHeading(cur ? cur.id : null);
+    toTop.hidden = window.scrollY < 900;
   };
 
   let ticking = false;
@@ -377,7 +554,88 @@
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", onScroll);
 
-  /* ---------------- copy buttons ---------------- */
+  /* ---------------- reading controls ---------------- */
+
+  const fontScales = [0.9, 1, 1.1, 1.2, 1.35];
+  let fontStep = 1;
+  try {
+    const stored = fontScales.indexOf(Number(localStorage.getItem("guide-font-scale")));
+    if (stored >= 0) fontStep = stored;
+  } catch (_) {}
+  const applyFont = (step) => {
+    fontStep = Math.min(Math.max(step, 0), fontScales.length - 1);
+    document.documentElement.style.setProperty("--reading-scale", String(fontScales[fontStep]));
+    $("#font-down").disabled = fontStep === 0;
+    $("#font-up").disabled = fontStep === fontScales.length - 1;
+    try { localStorage.setItem("guide-font-scale", String(fontScales[fontStep])); } catch (_) {}
+  };
+  /* keep the reader's place while the text reflows */
+  const keepingPlace = (change) => {
+    const anchor = $$(".doc h1, .doc h2, .doc h3, .doc p, .doc li")
+      .find((el) => el.getBoundingClientRect().bottom > topOffset());
+    const before = anchor ? anchor.getBoundingClientRect().top : 0;
+    change();
+    if (anchor && window.scrollY > 0) {
+      window.scrollBy({ top: anchor.getBoundingClientRect().top - before, behavior: "instant" });
+    }
+  };
+  applyFont(fontStep);
+  const bumpFont = (delta) => keepingPlace(() => applyFont(fontStep + delta));
+  $("#font-down").addEventListener("click", () => bumpFont(-1));
+  $("#font-up").addEventListener("click", () => bumpFont(1));
+
+  const focusToggle = $("#focus-toggle");
+  const toggleFocusMode = () => keepingPlace(() => {
+    const on = document.body.classList.toggle("is-focus-mode");
+    focusToggle.setAttribute("aria-pressed", String(on));
+  });
+  focusToggle.addEventListener("click", toggleFocusMode);
+
+  $("#to-top").addEventListener("click", () => {
+    const d = currentDoc();
+    if (!d) return;
+    /* first to the top of this guide, then to the top of the page */
+    if (d.el.getBoundingClientRect().top < -40) d.el.scrollIntoView();
+    else window.scrollTo({ top: 0 });
+  });
+
+  /* on narrower screens the outline is a drawer */
+  const toc = $("#toc");
+  const tocToggle = $("#toc-toggle");
+  const setToc = (open) => {
+    toc.classList.toggle("is-open", open);
+    tocToggle.setAttribute("aria-expanded", String(open));
+  };
+  tocToggle.hidden = false;
+  tocToggle.addEventListener("click", () => setToc(!toc.classList.contains("is-open")));
+  toc.addEventListener("click", (e) => { if (e.target.closest("a")) setToc(false); });
+  document.addEventListener("click", (e) => {
+    if (!toc.contains(e.target) && e.target !== tocToggle) setToc(false);
+  });
+
+  /* offer to resume where the last visit ended */
+  const heroResume = $("#hero-resume");
+  try {
+    const last = docs.find((d) => d.id === localStorage.getItem("guide-last-doc"));
+    if (last && last.id !== docs[0].id) {
+      const heading = localStorage.getItem("guide-last-heading") || "";
+      const within = heading.startsWith(last.id + "--") && document.getElementById(heading);
+      heroResume.href = "#" + (within ? heading : last.id);
+      heroResume.textContent = "Continue: " + last.title;
+      heroResume.hidden = false;
+    }
+  } catch (_) {}
+
+  /* ---------------- copy buttons and heading links ---------------- */
+
+  $$(".heading-anchor").forEach((a) =>
+    a.addEventListener("click", () => {
+      const url = location.href.split("#")[0] + a.getAttribute("href");
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(url).then(() => showToast("link copied"), () => {});
+      }
+    })
+  );
 
   const toast = $("#toast");
   let toastTimer = 0;
@@ -967,6 +1225,8 @@
 
     if (e.key === "Escape") {
       if (!help.hidden) { setHelp(false); return; }
+      if (toc.classList.contains("is-open")) { setToc(false); return; }
+      clearHighlights();
       if (!progressPanel.hidden) { closeProgress(); return; }
       if (mobileNavOpen()) { closeNav(); return; }
       if (typing) { el.blur(); return; }
@@ -974,9 +1234,17 @@
       return;
     }
     if (!progressPanel.hidden) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      focusSearch();
+      return;
+    }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if (e.key === "/") { e.preventDefault(); search.focus(); search.select(); }
+    if (e.key === "/") { e.preventDefault(); focusSearch(); }
+    else if (e.key === "-") { bumpFont(-1); }
+    else if (e.key === "+" || e.key === "=") { bumpFont(1); }
+    else if (e.key === "z") { toggleFocusMode(); }
     else if (e.key === "?") { e.preventDefault(); setHelp(help.hidden); }
     else if (e.key === "p") {
       e.preventDefault();

@@ -22,10 +22,11 @@ import (
 	"time"
 )
 
-//go:embed site.html assets/styles.css assets/app.js
+//go:embed site.html assets/styles.css assets/app.js assets/search.js
 var assets embed.FS
 
-// docSpec is one markdown file in the reading order of the site.
+// docSpec is one markdown file in the reading order of the site. Entries
+// that share a category must stay adjacent: each run becomes one group.
 type docSpec struct {
 	Path     string // repo-relative, slash-separated
 	Category string
@@ -33,59 +34,64 @@ type docSpec struct {
 
 // manifest is the site's table of contents. Order is navigation order.
 var manifest = []docSpec{
-	{"README.md", "Overview"},
-	{"LEARNING_PATH.md", "Overview"},
-	{"concepts/BASICS.md", "Go basics"},
-	{"concepts/README.md", "Concepts"},
-	{"rust/README.md", "Rust"},
-	{"idioms/README.md", "Idioms"},
-	{"mistakes/README.md", "Mistakes"},
-	{"creational/README.md", "Patterns"},
-	{"structural/README.md", "Patterns"},
-	{"behavioral/README.md", "Patterns"},
-	{"concurrency/README.md", "Concurrency"},
-	{"internals/README.md", "Internals"},
-	{"internals/MEMORY.md", "Internals"},
-	{"internals/RUNTIME.md", "Internals"},
-	{"compilers/README.md", "Compilers"},
-	{"compilers/BUILDING_A_LANGUAGE.md", "Compilers"},
-	{"execution/README.md", "Execution"},
-	{"linux/README.md", "Linux"},
-	{"linux/CONTAINERS.md", "Containers"},
-	{"linux/KUBERNETES.md", "Containers"},
-	{"linux/CONTAINER_NETWORKING.md", "Containers"},
-	{"linux/CONTAINER_STORAGE.md", "Containers"},
-	{"linux/NETWORKING.md", "Linux internals"},
-	{"linux/DMA.md", "Linux internals"},
-	{"linux/DISK.md", "Linux internals"},
-	{"networking/README.md", "Networking"},
-	{"webservices/README.md", "Web services"},
-	{"database/README.md", "Databases"},
-	{"gpu/README.md", "GPU"},
+	{"README.md", "Start here"},
+	{"LEARNING_PATH.md", "Start here"},
+	{"concepts/BASICS.md", "Foundations"},
+	{"concepts/DATA_REPRESENTATION.md", "Foundations"},
+	{"concepts/ALGORITHMS.md", "Foundations"},
+	{"rust/README.md", "Languages"},
+	{"concepts/README.md", "Languages"},
+	{"idioms/README.md", "Languages"},
+	{"mistakes/README.md", "Languages"},
+	{"creational/README.md", "Design patterns"},
+	{"structural/README.md", "Design patterns"},
+	{"behavioral/README.md", "Design patterns"},
+	{"adr/0001-golang-design-patterns.md", "Design patterns"},
+	{"concurrency/README.md", "Runtime & compilers"},
+	{"internals/MEMORY.md", "Runtime & compilers"},
+	{"internals/README.md", "Runtime & compilers"},
+	{"internals/RUNTIME.md", "Runtime & compilers"},
+	{"compilers/README.md", "Runtime & compilers"},
+	{"compilers/BUILDING_A_LANGUAGE.md", "Runtime & compilers"},
+	{"execution/README.md", "Runtime & compilers"},
+	{"linux/README.md", "Linux & containers"},
+	{"linux/CONTAINERS.md", "Linux & containers"},
+	{"linux/KUBERNETES.md", "Linux & containers"},
+	{"linux/CONTAINER_NETWORKING.md", "Linux & containers"},
+	{"linux/CONTAINER_STORAGE.md", "Linux & containers"},
+	{"linux/NETWORKING.md", "Linux & containers"},
+	{"linux/DMA.md", "Linux & containers"},
+	{"linux/DISK.md", "Linux & containers"},
+	{"linux/DESIGNS.md", "Linux & containers"},
+	{"networking/README.md", "Networking & web"},
+	{"networking/DESIGNS.md", "Networking & web"},
+	{"webservices/README.md", "Networking & web"},
+	{"concepts/DURABILITY.md", "Data & storage"},
+	{"database/README.md", "Data & storage"},
+	{"concepts/TRANSACTIONS.md", "Data & storage"},
+	{"database/DESIGNS.md", "Data & storage"},
 	{"sdesign/README.md", "System design"},
 	{"sdesign/DESIGNS.md", "System design"},
-	{"adr/0001-golang-design-patterns.md", "Decision record"},
-	{"networking/DESIGNS.md", "Designs"},
-	{"linux/DESIGNS.md", "Designs"},
-	{"database/DESIGNS.md", "Designs"},
+	{"distributed/FUNDAMENTALS.md", "Distributed"},
 	{"distributed/README.md", "Distributed"},
 	{"distributed/DESIGNS.md", "Distributed"},
-	{"application/README.md", "Application design"},
-	{"application/DESIGNS.md", "Application design"},
-	{"application/GEOLOCATION.md", "Geospatial"},
-	{"application/REDIS_STREAMS.md", "Redis and queues"},
-	{"application/MEDIA.md", "Media systems"},
-	{"application/SCALE_PATTERNS.md", "Application scaling"},
-	{"application/MICROSERVICES.md", "Microservices"},
-	{"rl/BASICS.md", "RL"},
-	{"rl/ROBOTICS_ENGINEERING.md", "Robotics"},
-	{"rl/MUJOCO.md", "RL"},
-	{"rl/README.md", "RL"},
-	{"rl/ROBOTICS.md", "RL"},
-	{"llm/README.md", "LLM"},
-	{"llm/vllm.md", "LLM"},
-	{"agentictools/README.md", "Agentic tools"},
-	{"android/README.md", "Android app"},
+	{"application/README.md", "Applications"},
+	{"application/DESIGNS.md", "Applications"},
+	{"application/GEOLOCATION.md", "Applications"},
+	{"application/REDIS_STREAMS.md", "Applications"},
+	{"application/MEDIA.md", "Applications"},
+	{"application/SCALE_PATTERNS.md", "Applications"},
+	{"application/MICROSERVICES.md", "Applications"},
+	{"rl/BASICS.md", "RL & robotics"},
+	{"rl/README.md", "RL & robotics"},
+	{"rl/ROBOTICS_ENGINEERING.md", "RL & robotics"},
+	{"rl/MUJOCO.md", "RL & robotics"},
+	{"rl/ROBOTICS.md", "RL & robotics"},
+	{"gpu/README.md", "GPU & LLMs"},
+	{"llm/README.md", "GPU & LLMs"},
+	{"llm/vllm.md", "GPU & LLMs"},
+	{"agentictools/README.md", "Tools"},
+	{"android/README.md", "Tools"},
 }
 
 // doc is one rendered document.
@@ -96,6 +102,7 @@ type doc struct {
 	Category string
 	Headings []Heading
 	HTML     string
+	Minutes  int // estimated reading time of the prose
 }
 
 type site struct {
@@ -151,6 +158,7 @@ func buildSite(root string, generated time.Time) (string, error) {
 			Title:    r.Title,
 			Category: spec.Category,
 			Headings: r.Headings,
+			Minutes:  readingMinutes(src),
 		}
 		s.docs = append(s.docs, d)
 		s.byPath[spec.Path] = d
@@ -252,6 +260,11 @@ func (s *site) anchor(d *doc, base, target, frag string) string {
 // headingBySlug resolves an exact (or embedded) fragment within a document.
 func headingBySlug(d *doc, frag string) string {
 	for _, h := range d.Headings {
+		if h.GitHubSlug == frag {
+			return h.ID
+		}
+	}
+	for _, h := range d.Headings {
 		if h.Slug == frag {
 			return h.ID
 		}
@@ -290,7 +303,7 @@ func headingLike(d *doc, name string) string {
 func assemble(s *site, generated time.Time) string {
 	sections := &strings.Builder{}
 	sectionsUsed := 0
-	for _, d := range s.docs {
+	for i, d := range s.docs {
 		for _, h := range d.Headings {
 			if h.Level >= 2 {
 				sectionsUsed++
@@ -302,9 +315,10 @@ func assemble(s *site, generated time.Time) string {
 			`" data-path="` + escape(d.Spec.Path) + `">` + "\n")
 		sections.WriteString(`<div class="doc-head"><span class="doc-cat">` + escape(d.Category) +
 			`</span><span class="doc-file">` + escape(d.Spec.Path) +
-			`</span><a class="doc-permalink" href="#` + escape(d.ID) +
+			`</span><span class="doc-time">` + fmt.Sprint(d.Minutes) + ` min read</span><a class="doc-permalink" href="#` + escape(d.ID) +
 			`" aria-label="Permalink to this document">§</a></div>` + "\n")
 		sections.WriteString(d.HTML)
+		sections.WriteString(buildPager(s, i))
 		sections.WriteString("</section>\n\n")
 	}
 
@@ -322,12 +336,21 @@ func assemble(s *site, generated time.Time) string {
 	if err != nil {
 		panic(err)
 	}
+	searchJS, err := assets.ReadFile("assets/search.js")
+	if err != nil {
+		panic(err)
+	}
+	minutes := 0
+	for _, d := range s.docs {
+		minutes += d.Minutes
+	}
 
 	repl := strings.NewReplacer(
 		"{{Title}}", "Learnings — Interactive Systems Field Guide",
 		"{{Description}}", "Explore Go, compilers, program execution, Linux, networking, web security, GPUs, distributed systems and LLMs in one searchable, interactive field guide.",
 		"{{CSS}}", string(css),
-		"{{JS}}", string(js),
+		"{{JS}}", string(searchJS)+"\n"+string(js),
+		"{{Hours}}", fmt.Sprint((minutes+30)/60),
 		"{{Nav}}", buildNav(s),
 		"{{Chips}}", buildChips(s),
 		"{{Content}}", sections.String(),
@@ -337,6 +360,41 @@ func assemble(s *site, generated time.Time) string {
 		"{{Generated}}", generated.Format("2 Jan 2006"),
 	)
 	return repl.Replace(string(page))
+}
+
+// readingMinutes estimates how long the prose of a document takes at 200
+// words per minute. Fenced code is skipped: readers dip into it rather
+// than reading it through.
+func readingMinutes(src string) int {
+	words, fenced := 0, false
+	for _, line := range strings.Split(src, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			fenced = !fenced
+			continue
+		}
+		if !fenced {
+			words += len(strings.Fields(line))
+		}
+	}
+	return max(1, (words+100)/200)
+}
+
+// buildPager links document i to its neighbours in reading order.
+func buildPager(s *site, i int) string {
+	link := func(d *doc, class, label string) string {
+		return `<a class="pager-link ` + class + `" href="#` + escape(d.ID) + `"><small>` + label +
+			`</small><span>` + escape(d.Title) + `</span></a>`
+	}
+	var b strings.Builder
+	b.WriteString(`<nav class="doc-pager" aria-label="Previous and next guide">`)
+	if i > 0 {
+		b.WriteString(link(s.docs[i-1], "pager-prev", "← Previous"))
+	}
+	if i+1 < len(s.docs) {
+		b.WriteString(link(s.docs[i+1], "pager-next", "Next →"))
+	}
+	b.WriteString("</nav>\n")
+	return b.String()
 }
 
 // buildNav renders the sidebar: categories containing documents, each

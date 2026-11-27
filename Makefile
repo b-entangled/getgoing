@@ -5,7 +5,7 @@ SITE_DIR := site
 SITE_PID := $(SITE_DIR)/.server.pid
 SITE_LOG := $(SITE_DIR)/.server.log
 
-.PHONY: all build test race vet fmt fmt-check tidy clean cover site serve run stop restart
+.PHONY: docs-check all build test race vet fmt fmt-check tidy clean cover site serve run stop restart
 
 all: check ## Run every check
 
@@ -35,6 +35,9 @@ tidy: ## Tidy and verify the module graph
 cover: ## Test with coverage and print the per-package summary
 	$(GO) test -cover -coverprofile=coverage.out $(PKGS)
 	$(GO) tool cover -func=coverage.out | tail -n 1
+
+docs-check: ## Check markdown links, anchors, tables, the site build and search
+	$(GO) test ./tools/buildsite
 
 check: fmt-check vet race ## gofmt + vet + race tests
 

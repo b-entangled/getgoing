@@ -9,6 +9,7 @@ package main
 
 import (
 	"strings"
+	"unicode"
 )
 
 // Heading is one ATX heading found while rendering a document. ID is
@@ -18,7 +19,11 @@ type Heading struct {
 	Level int
 	Text  string // plain text with markup stripped: what the navigation shows
 	Slug  string
-	ID    string
+	// GitHubSlug is the anchor github.com generates for the same
+	// heading. It differs from Slug around punctuation, and documents
+	// link with it so fragments work in both places.
+	GitHubSlug string
+	ID         string
 }
 
 // Rendered is one document's HTML plus the structure extracted from it.
@@ -35,6 +40,7 @@ type Rendered struct {
 func renderMarkdown(src string, resolve func(url string) string, prefix string) Rendered {
 	var r Rendered
 	seen := map[string]int{}
+	ghSeen := map[string]int{}
 	lines := strings.Split(src, "\n")
 	var out strings.Builder
 	i := 0
@@ -54,8 +60,15 @@ func renderMarkdown(src string, resolve func(url string) string, prefix string) 
 			if n := seen[s]; n > 1 {
 				s += "-" + itoa(n)
 			}
+			gh := githubSlug(plain)
+			if n := ghSeen[gh]; n > 0 {
+				ghSeen[gh]++
+				gh += "-" + itoa(n)
+			} else {
+				ghSeen[gh] = 1
+			}
 			id := prefix + s
-			r.Headings = append(r.Headings, Heading{Level: level, Text: plain, Slug: s, ID: id})
+			r.Headings = append(r.Headings, Heading{Level: level, Text: plain, Slug: s, GitHubSlug: gh, ID: id})
 			if level == 1 && r.Title == "" {
 				r.Title = plain
 			}
@@ -166,7 +179,8 @@ func isTableStart(lines []string, i int) bool {
 func writeTable(out *strings.Builder, lines []string, i int, resolve func(string) string) int {
 	header := splitRow(lines[i])
 	i += 2 // skip separator
-	out.WriteString("<table>\n<thead><tr>")
+	// The wrapper scrolls wide tables sideways without squashing them.
+	out.WriteString(`<div class="table-wrap">` + "<table>\n<thead><tr>")
 	for _, c := range header {
 		out.WriteString("<th>" + inline(strings.TrimSpace(c), resolve) + "</th>")
 	}
@@ -184,7 +198,7 @@ func writeTable(out *strings.Builder, lines []string, i int, resolve func(string
 		out.WriteString("</tr>\n")
 		i++
 	}
-	out.WriteString("</tbody>\n</table>\n")
+	out.WriteString("</tbody>\n</table></div>\n")
 	return i
 }
 
@@ -198,6 +212,11 @@ func splitRow(line string) []string {
 	var cur strings.Builder
 	inCode := false
 	for i := 0; i < len(t); i++ {
+		if t[i] == '\\' && i+1 < len(t) && t[i+1] == '|' {
+			cur.WriteByte('|')
+			i++
+			continue
+		}
 		switch t[i] {
 		case '`':
 			inCode = !inCode
@@ -274,7 +293,7 @@ func writeList(out *strings.Builder, lines []string, i int, resolve func(string)
 		if !ok || o != ordered {
 			break
 		}
-		out.WriteString("<li>" + inline(body, resolve))
+		parts := []string{body}
 		i++
 		// Lazy continuation lines: plain, non-item, non-blank.
 		for i < len(lines) {
@@ -288,10 +307,10 @@ func writeList(out *strings.Builder, lines []string, i int, resolve func(string)
 			if isHeading(c) || strings.HasPrefix(c, "```") || strings.HasPrefix(c, "|") || c == "---" {
 				break
 			}
-			out.WriteString(" " + inline(c, resolve))
+			parts = append(parts, c)
 			i++
 		}
-		out.WriteString("</li>\n")
+		out.WriteString("<li>" + inline(strings.Join(parts, " "), resolve) + "</li>\n")
 	}
 	if ordered {
 		out.WriteString("</ol>\n")
@@ -373,12 +392,19 @@ func inline(s string, resolve func(string) string) string {
 			}
 			b.WriteString("<em>" + inline(s[i+1:i+1+j], resolve) + "</em>")
 			i += j + 2
+		case strings.HasPrefix(s[i:], "!["):
+			i++ // render an image as a link to it: the page stays self-contained
 		case s[i] == '[':
 			text, url, n, ok := parseLink(s[i:])
 			if !ok {
 				b.WriteString(escape(s[i : i+1]))
 				i++
 				continue
+			}
+			if strings.HasPrefix(text, "![") { // show the image's alt text
+				if alt, _, _, isImage := parseLink(text[1:]); isImage {
+					text = alt
+				}
 			}
 			href := url
 			external := strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")
@@ -392,10 +418,15 @@ func inline(s string, resolve func(string) string) string {
 			b.WriteString(">" + inline(text, resolve) + "</a>")
 			i += n
 		default:
-			j := strings.IndexAny(s[i:], "`*[")
+			j := strings.IndexAny(s[i:], "`*[!")
 			if j < 0 {
 				b.WriteString(escape(s[i:]))
 				return b.String()
+			}
+			if j == 0 { // a "!" that does not start an image
+				b.WriteByte('!')
+				i++
+				continue
 			}
 			b.WriteString(escape(s[i : i+j]))
 			i += j
@@ -410,11 +441,18 @@ func parseLink(s string) (text, url string, n int, ok bool) {
 	if len(s) < 4 || s[0] != '[' {
 		return "", "", 0, false
 	}
-	closeBracket := -1
+	// Brackets nest: a badge is a link whose text is an image.
+	closeBracket, depth := -1, 0
 	for i := 1; i < len(s)-1; i++ {
-		if s[i] == ']' && s[i+1] == '(' {
-			closeBracket = i
-			break
+		if s[i] == '[' {
+			depth++
+		} else if s[i] == ']' {
+			if depth > 0 {
+				depth--
+			} else if s[i+1] == '(' {
+				closeBracket = i
+				break
+			}
 		}
 	}
 	if closeBracket < 0 {
@@ -489,6 +527,21 @@ func plainText(s string) string {
 		}
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// githubSlug mirrors github.com: lower-case, drop punctuation, and turn
+// every space into a hyphen without collapsing runs.
+func githubSlug(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r == ' ':
+			b.WriteByte('-')
+		case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r):
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // slug turns heading text into a GitHub-style anchor.

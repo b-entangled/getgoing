@@ -42,7 +42,9 @@ Guides and focused tutorials cover the rest —
 [application design walkthroughs](application/DESIGNS.md),
 [compilers](compilers/README.md) (with a [Go DSL/compiler/assembler tutorial](compilers/BUILDING_A_LANGUAGE.md)),
 [program execution](execution/README.md),
-[web services](webservices/README.md), [Rust](rust/README.md),
+[web services](webservices/README.md), [Rust](rust/README.md) (with
+[fundamentals](rust/FUNDAMENTALS.md), [advanced topics](rust/ADVANCED.md)
+and [pitfalls](rust/PITFALLS.md)),
 [rl](rl/README.md),
 [llm](llm/README.md) (with a [vLLM serving guide](llm/vllm.md)) — and
 [`agentictools/`](agentictools/README.md)

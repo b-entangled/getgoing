@@ -14,6 +14,11 @@ quickly; exact feature support, CLI names and metric labels are release-
 dependent. Pin a release and check the documentation for that release
 before using a production configuration.
 
+*Checked November 2026:* the latest package on PyPI was vLLM 0.34.0
+(16 November 2026). The metric names in entry 4 and the CPU variables in
+entry 7 were compared with the "latest" developer documentation, which
+can run ahead of the released package.
+
 ---
 
 ## 1. Why vLLM: the serving problem
@@ -253,8 +258,9 @@ decode bandwidth instead of blindly increasing cache.
 ### CPU cache, GPU cache and offloading are distinct
 
 The CPU backend stores model state and KV in host memory and uses CPU
-compute; `VLLM_CPU_KVCACHE_SPACE` controls the CPU backend's KV-cache
-space in GiB. Choose it within actual RAM headroom, leave memory for the
+compute. Size its KV cache with `--kv-cache-memory-bytes`; the older
+`VLLM_CPU_KVCACHE_SPACE` variable (in GiB) is now documented as a legacy
+setting. Choose the size within actual RAM headroom, leave memory for the
 OS and API process, and bind inference threads and memory to local NUMA
 nodes. If the machine starts swapping, throughput and latency collapse.
 
@@ -602,16 +608,16 @@ and thread oversubscription are critical. After installing the CPU
 backend appropriate to the host, documented runtime controls include:
 
 ```bash
-export VLLM_CPU_KVCACHE_SPACE=40       # KV cache in GiB; fit to host RAM
-export VLLM_CPU_OMP_THREADS_BIND=0-30  # bind inference threads to local cores
-vllm serve facebook/opt-125m --dtype bfloat16
+export VLLM_CPU_OMP_THREADS_BIND=0-30  # default is "auto"
+vllm serve facebook/opt-125m --dtype bfloat16 \
+  --kv-cache-memory-bytes 40G          # fit to host RAM
 ```
 
 The example reserves substantial host memory and core IDs `0-30` are
 illustrative; adjust both for the actual machine. On NUMA hosts, begin
 with automatic binding or assign rank threads to cores local to their
 memory node. Reserve CPU capacity for the API process, tokenization,
-media loading and network work. Tune `VLLM_CPU_KVCACHE_SPACE`, thread
+media loading and network work. Tune the KV-cache size, thread
 binding and OpenMP threads together. For CPU+GPU layer offload and
 compact GGUF workflows, llama.cpp is often a better fit; vLLM targets
 server-side scheduling and throughput.

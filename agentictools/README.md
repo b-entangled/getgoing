@@ -49,7 +49,8 @@ once from the files, cheap to reload, small enough to hold a scoped subgraph
 rather than the whole tree, and honest about where every claim came from.
 Without it, "the architecture is X" is a story retold from scratch each time.
 
-**What.** graphify (PyPI package `graphifyy`, 0.9.85 at time of writing) is
+**What.** graphify (PyPI package `graphifyy`; this text was written against 0.9.85, and PyPI
+listed 0.9.121 on 26 November 2026, so check `--help` for changed commands) is
 a CLI, an agent skill and an MCP server that turns any folder — code,
 markdown, PDFs, images, audio and video (transcribed first) — into a
 knowledge graph at `graphify-out/graph.json`, plus a plain-language
@@ -302,7 +303,7 @@ declarative file and one command that goes from *base model plus JSONL* to a
 merged, exportable artefact — so that the time goes into the data and the
 loss curve instead of into plumbing.
 
-**What.** Soup (`soup-cli`, Apache-2.0, 0.75.0 at time of writing) is a
+**What.** Soup (`soup-cli`, Apache-2.0, written against 0.75.0; PyPI listed 0.78.1 on 25 November 2026) is a
 CLI and Python library for fine-tuning and post-training LLMs. A single
 `soup.yaml` names the base model, the task, the data and the training
 section; `soup train` runs it — SFT, and the preference family DPO, GRPO,

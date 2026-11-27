@@ -205,7 +205,7 @@ a library call — `getaddrinfo` in the wrong resolver — pins an OS thread
 that cannot schedule anything else. Oversubscribe and the process's threads
 collide with its cgroup quota while every one of them looks runnable.
 
-**In Go.** Go lays M goroutine schedulers over N OS threads: `GOMAXPROCS`
+**In Go.** Go multiplexes many goroutines onto fewer OS threads: `GOMAXPROCS`
 caps how many threads may execute Go code, `runtime.LockOSThread` pins one
 goroutine to one thread for code that needs thread-local state, and the
 mapping itself — Ms, Ps, Gs, hand-off, run queues — is documented in
@@ -368,8 +368,8 @@ buffered writer gets OOM-killed while the host reports free memory.
 
 **In Go.** `os.File.Sync` is the `fsync`, and it is the only call in the
 stdlib that means "on disk"; `Close` is not it. The durable-write recipe is
-write, `Sync`, `os.Rename`, then `Sync` on the directory opened with
-`os.Open(".")` — exactly the pattern a write-ahead log needs, and exactly
+write, `Sync`, `os.Rename`, then `Sync` on the file's parent directory,
+opened with `os.Open` — exactly the pattern a write-ahead log needs, and exactly
 what `os.WriteFile` does not do: it opens, writes, closes and never syncs.
 
 ---
@@ -493,7 +493,8 @@ has lagged behind accrues eligibility, so it gets served promptly instead
 of waiting behind whoever happens to sit leftmost — the fix for CFS's
 long-standing latency problem under mixed loads.
 
-Real-time classes sit above all of it: `SCHED_FIFO` runs until it blocks
+Since Linux 6.12, `sched_ext` additionally lets a scheduling policy be
+loaded as a BPF program. Real-time classes sit above the normal class: `SCHED_FIFO` runs until it blocks
 or yields, `SCHED_RR` adds a quantum, `SCHED_DEADLINE` reserves
 wall-clock budget — each can starve every normal task on the box. Below
 them the tick (`HZ` = 250 or 1000) decides when `SCHED_NORMAL` tasks are
@@ -764,8 +765,10 @@ them, so the latency arrives in your p99 while every one of your own
 metrics stays green. An unaligned `O_DIRECT` buffer is a plain
 `EINVAL`; an unaligned filesystem on 512e media is a silent
 read-modify-write tax on every access. And a database on a VM whose
-host runs `cache=writeback` has a durability story that stops at the
-guest: the guest fsyncs, the host dies, the bytes were never anywhere.
+hypervisor ignores flush requests (QEMU's `cache=unsafe`, for example)
+has no durability across a host crash: the guest's `fsync` returns while
+the data is still in host memory. QEMU's `cache=writeback` does pass guest
+flushes through, so there it depends on the guest issuing them.
 
 **In Go.** `os.File.Sync` is the fsync whose tail you just measured, and
 `bufio` buys syscall amortisation rather than any of it. On Linux
@@ -867,8 +870,10 @@ between `tcp_rmem`'s 4 KiB and 6 MiB defaults until *you* pin it:
 setting the buffer by hand disables the autotuning you were trying to
 improve.
 
-Sending mirrors it. `tcp_write_xmit` hands skbs to the qdisc —
-`fq_codel` by default since 4.5, a real queue with real delay, which is
+Sending mirrors it. `tcp_write_xmit` hands skbs to the qdisc — often
+`fq_codel`, which systemd sets as the default on many distributions (the
+kernel's built-in default is `pfifo_fast`, and multiqueue devices have an
+`mq` root), a real queue with real delay, which is
 where `tc` shapes traffic and where bufferbloat lives — and the driver
 then segments the GSO skb into the TX ring. Netfilter crosses both
 directions at five hook points (PREROUTING, INPUT, FORWARD, OUTPUT,
@@ -894,8 +899,8 @@ off, and the symptom is a small TCP window on a fat pipe. A full
 conntrack table is worse — new connections are dropped with one kernel
 log line ("nf_conntrack: table full"), no socket error and nothing at
 all visible from Go. A deep qdisc queue inflates RTT until your own
-timeouts fire first: the classic bufferbloat, and the reason
-`fq_codel` became the default. Global socket memory pressure makes TCP
+timeouts fire first: the classic bufferbloat, which `fq_codel` was
+designed to reduce. Global socket memory pressure makes TCP
 shrink every window on the box at once, so one memory-hungry connection
 drags down a service that looks healthy. And one flow is one hash: a
 single connection is processed on one CPU's softirq, so receive-side
@@ -924,9 +929,11 @@ latency floor, and every higher-level framework is a bet on one of these
 rungs.
 
 **How.** The ladder climbs from blocking — one thread per connection, simple
-and correct, but a stack and a switch each, so it tops out around hundreds
-— to non-blocking descriptors scanned by `select`/`poll`, where
-`FD_SETSIZE` caps the set at 1024 on glibc and every call rescans it all.
+and correct, but a stack and a switch each, so memory and scheduling
+costs limit how far it scales — to non-blocking descriptors scanned by
+`select` or `poll`. Both rescan the whole set on every call, and `select`
+also cannot handle descriptor numbers at or above `FD_SETSIZE` (1024 on
+glibc).
 epoll (Linux 2.5.x, 2002) inverts the cost: an *interest list* lives in the
 kernel under `epoll_ctl`, and `epoll_wait` returns only ready descriptors —
 O(ready) instead of O(registered).

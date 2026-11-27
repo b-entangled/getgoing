@@ -189,11 +189,13 @@ the same K/V shape in every block.
 import torch.nn.functional as F
 
 def attention(q, k, v, mask=None, fused=False):
+    # mask is boolean: True means "may attend". A 0/1 float mask would be
+    # ADDED to the scores by the fused call instead of masking them.
     if fused:                                # tiled kernel, same maths
         return F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
     scores = q @ k.transpose(-2, -1) / q.shape[-1] ** 0.5
     if mask is not None:                     # causal, lower triangle
-        scores = scores.masked_fill(mask == 0, float("-inf"))
+        scores = scores.masked_fill(~mask, float("-inf"))
     return F.softmax(scores, dim=-1) @ v
 ```
 
@@ -486,7 +488,7 @@ m ≥ 4p keeps it under 20%. Which scheme shards what:
 |---|---|---|---|
 | DDP baseline | nothing | all-reduce of full gradients | wherever the NIC keeps up |
 | ZeRO-1 | optimizer states (m, v, fp32 copy) | reduce-scatter + all-gather | data-parallel group |
-| ZeRO-2 | plus the gradient buffer | reduce-scatter only | data-parallel group |
+| ZeRO-2 | plus the gradient buffer | reduce-scatter + all-gather | data-parallel group |
 | ZeRO-3 / FSDP | plus bf16 parameters | all-gather per layer, both passes | fast interconnect required |
 | Tensor parallel | weights inside one matmul | two all-reduces per layer | NVLink, inside a node |
 | Pipeline parallel | layers, by stage | point-to-point activations | across nodes |
@@ -499,7 +501,7 @@ a 4k and a 64k context fitting at all:
 ```
 gpu 0-7:   tensor parallel degree 8 → all-reduce over NVLink
 stages:    stage 0 → stage 1 → stage 2 → stage 3 → logits
-data:      4 stages × 8 GPUs = 32-way data parallel, one global batch
+replica:   4 stages × 8 GPUs = 32 GPUs; data parallel runs copies of it
 comm:      TP all-reduce inside node → PP hops across → DP last
 ```
 
@@ -508,7 +510,8 @@ The interconnect decides the plan, not merely its speed: Ethernet at
 more PP, while InfiniBand at 400 Gb/s (see
 [networking](../networking/README.md)) buys TP's low-latency sync, and
 [gpu](../gpu/README.md) sets how large a stage can be. Failures are the
-other half: a 4,096-GPU fleet restarts every hour or two, so runs
+other half: with thousands of GPUs, some component fails often (at scale,
+interruptions can be hours apart rather than months), so runs
 checkpoint cheaply and route around dead nodes. A straggler — one rank
 slow on a PCIe read — stalls every rank at the next collective, which
 is what "communication timeouts" really are.
@@ -725,6 +728,10 @@ thousands. Batching is what lets decode borrow that advantage: B
 streams share one read of the weights, so intensity rises towards B
 FLOP/byte with no new arithmetic.
 
+These figures are a single-device thought experiment: 140 GB does not
+fit in one 80 GB A100, so a real deployment splits or quantises the
+model. The ratio, not the exact milliseconds, is the point.
+
 The consequence is the whole design of inference servers. At batch 1
 the card does one token's worth of arithmetic per 70 ms and is idle for
 almost all of it; at batch 32 the same 140 GB of weights is read once
@@ -771,9 +778,10 @@ scheduler separates the two.
 
 ## 10. The KV cache ★
 
-**Why.** Recomputing attention over every previous token at every step
-would make generation quadratic in sequence length, and no amount of
-hardware fixes that. Caching keys and values turns decode linear — and
+**Why.** Without a cache, every decode step runs the whole prefix
+through the model again, so work already done is repeated for every new
+token. Caching keys and values means each step runs only the new token
+through the model — and
 in exchange hands the system a mutable, per-request object that grows
 until it is the reason the request fails.
 
@@ -790,11 +798,22 @@ scales, layout padding and implementation overhead.
 
 **How.** Attention at step t needs Q from the new token and K, V from
 positions 1..t. Without a cache, producing those K and V for all t−1
-past positions means rerunning their projections at every step: total
-work quadratic in the sequence, with a constant the size of the model.
-With a cache, step t costs one token's projections plus one attention
-read over t stored rows — linear overall, and the read is a streaming
-operation hardware is good at.
+past positions means rerunning the whole prefix at every step. With a
+cache, step t costs one token's projections and MLP plus one attention
+read over t stored rows.
+
+Be precise about the growth. For T generated tokens:
+
+| Work | Without cache | With cache |
+|---|---|---|
+| Weight matmuls (projections, MLP): token passes | about T²/2 | T |
+| Attention score computations | about T³/6 | about T²/2 |
+
+So the cache removes a factor of about T from both. Each step's
+attention still grows linearly with context, and the total over a
+sequence is still quadratic. For short contexts the fixed-size weight
+matmuls dominate, which is why decode time looks almost flat per token;
+at long contexts the cache read becomes significant.
 
 The size arithmetic is simple enough to do by hand, and worth doing:
 
@@ -804,18 +823,18 @@ def cache_bytes(layers=80, kv_heads=8, head_dim=128, dtype_bytes=2):
     return per_token            # 80 * 8 * 128 * 2 * 2 = 327,680 B
 
 per = cache_bytes()             # 320 KB per token, per sequence
-ctx_8k = per * 8192             # 2.6 GB for one 8k sequence
+ctx_8k = per * 8192             # 2.7 GB (2.5 GiB) for one 8k sequence
 ctx_32k = per * 32768           # 10.7 GB for one 32k sequence
-batch_64 = ctx_8k * 64          # 168 GB — over an 80 GB card alone
+batch_64 = ctx_8k * 64          # 172 GB — over an 80 GB card alone
 ```
 
 So a Llama-3-70B class model holds 320 KB of cache per token: an 8k
-chat turn costs 2.6 GB, and a batch of 64 such turns costs 168 GB
+chat turn costs 2.7 GB, and a batch of 64 such turns costs 172 GB
 beside 140 GB of weights. That table is the real batching limit —
 entry 9's "batch 32-128" is bounded by this product, and every
 framework OOM you have seen at high context was this multiplication.
 It is also why 128k context is a deployment decision rather than a
-config flag: at 128k, a single sequence is 42 GB.
+config flag: at 128k, a single sequence is 43 GB.
 
 The memory is not wasted, but a naive allocator wastes a lot of it.
 Each sequence reserved for its maximum length arrives at EOS with
@@ -824,9 +843,10 @@ that fragmentation worse because lengths change every step. The fix is
 borrowed wholesale from operating systems: PagedAttention stores the
 cache in fixed blocks — typically 16 tokens — allocated on demand from
 a free list, exactly the way a paged file system allocates blocks (see
-[database](../database/README.md) for the same framing). Utilisation
-goes from roughly 60-70% of reserved memory to within a percent or two,
-and blocks become shareable: two requests with the same system prompt
+[database](../database/README.md) for the same framing). The
+PagedAttention paper (2023) measured that the earlier systems it tested
+used only about 20-38% of KV memory for actual token states, against
+about 96% with paging. Blocks also become shareable: two requests with the same system prompt
 point at the same prefix blocks instead of holding two copies.
 
 ### Which layers and tensors are cached?
@@ -875,7 +895,7 @@ multi-head latent attention stores one compressed vector instead:
 | MHA | 64 heads × d 128 | 2.5 MB | 1× | small and pre-2022 models |
 | GQA-8 | 8 heads × d 128 | 320 KB | 1/8 | Llama-3-70B class |
 | MQA | 1 head × d 128 | 40 KB | 1/64 | speed-first 7B models |
-| MLA | latent 512 + rope | ~190 KB | ~1/13 | DeepSeek-V2 and later |
+| MLA | latent 512 + 64 RoPE key | ~90 KB at 2 bytes | ~1/28 | DeepSeek-V2 and later |
 | GQA-8 + int8 cache | 8 heads, 1 byte each | 160 KB | 1/16 | entry 12 |
 
 GQA at ratio 8 costs a small, measurable amount of quality for an 8×
@@ -887,8 +907,8 @@ halves the numbers above with little visible drift over short contexts,
 and its failure mode (drift compounding across a long generation) is
 entry 12's subject.
 
-**Advantages.** Linear decode cost is what makes streaming possible at
-all: one attention read per step, not t of them. The logical history is
+**Advantages.** Running one token per step is what makes long streaming
+answers affordable: one attention read per step, not a rerun of the prefix. The logical history is
 append-only; a paged engine allocates physical blocks from a shared pool
 rather than requiring a contiguous per-request buffer. Blocks can be
 shared across requests, copied on write, offloaded to host memory where
@@ -940,11 +960,16 @@ goes further, splitting prefill onto arithmetic-heavy pools and decode
 onto bandwidth-heavy ones, while prefix caching shares system prompts.
 
 Speculative decoding attacks the per-token floor. A small draft model
-proposes k tokens; one forward of the big model verifies all k in
-parallel, keeping the longest accepted — and since verification reuses
-the big model's distribution the output is unchanged, exactly. At
-acceptance α = 0.9 with k = 5 the expected yield is 4.1 tokens per
-forward against 1: (1 − αᵏ)/(1 − α). Medusa and EAGLE skip the draft
+proposes k tokens; one forward of the big model checks all k in
+parallel and keeps the accepted prefix. With the rejection rule of
+speculative sampling, the output follows the same *distribution* as the
+big model alone (a particular sampled text can differ, and finite-
+precision kernels add small differences). If each draft token is
+accepted independently with probability α, the expected number of
+accepted draft tokens is α(1 − αᵏ)/(1 − α), and the big model supplies
+one more token per pass, for (1 − αᵏ⁺¹)/(1 − α) in total: about 4.7 at
+α = 0.9, k = 5. Real speedup is lower, because drafting and verifying
+cost time and acceptances are not independent. Medusa and EAGLE skip the draft
 model with extra heads on the same hidden state.
 
 ```text
@@ -956,6 +981,8 @@ greedy: argmax, temperature 0 → deterministic, no diversity
 ```
 
 ```python
+import torch
+
 def sample(logits, temperature=0.8, top_k=0, top_p=1.0):
     if temperature <= 0.0: return logits.argmax(-1)   # greedy path
     logits = logits / temperature
@@ -965,9 +992,10 @@ def sample(logits, temperature=0.8, top_k=0, top_p=1.0):
     probs = logits.softmax(-1)
     if top_p < 1.0:                              # nucleus sampling
         s, idx = probs.sort(-1, descending=True)
-        s = s.masked_fill(s.cumsum(-1) - s > top_p, 0.0)
-        probs = probs.scatter_add(-1, idx, s)
-    return probs.multinomial(1, replacement=False)
+        s = s.masked_fill(s.cumsum(-1) - s >= top_p, 0.0)
+        # scatter into zeros: adding onto probs would keep every token
+        probs = torch.zeros_like(probs).scatter(-1, idx, s)
+    return probs.multinomial(1)              # renormalises internally
 ```
 
 | Metric | Definition | Interactive target | Driven by |
@@ -978,10 +1006,11 @@ def sample(logits, temperature=0.8, top_k=0, top_p=1.0):
 | E2E | request → last token | 60 tokens in 1-2 s | sum of the above |
 | Goodput | acceptable tokens/s per GPU | the number to optimise | retries, quality |
 
-Queueing is what teams discover in production: wait grows like
-ρ/(1 − ρ), so at 80% utilisation a p99 request waits four times its
-service time and at 95% twenty — hence queue-depth autoscaling
-(entry 16).
+Queueing is what teams discover in production. In the simplest queue
+model (M/M/1) the *mean* wait is ρ/(1 − ρ) service times: 4 at 80%
+utilisation and 19 at 95%, and tail waits are longer still. A batching
+server is not M/M/1, but the steep rise near saturation remains — hence
+queue-depth autoscaling (entry 16).
 
 **Advantages.** Continuous batching lifts utilisation to near
 saturation with no model change and identical outputs. Chunked prefill
@@ -1023,17 +1052,19 @@ per-token floor from 70 ms to 18 ms: a 2-3× speedup, and the
 difference between two cards and one.
 
 ```python
-def quantise_group(w, bits=4, group=128):
-    """Returns packed byte codes plus per-group scales."""
-    qmax = 2 ** bits - 1
-    rows = w.reshape(-1, group)                 # one scale per group
-    scale = rows.abs().amax(-1, keepdim=True) / qmax
-    code = (rows / scale.clamp_min(1e-8)).round().clamp(0, qmax)
-    return code.byte(), scale
+import torch
 
-def dequantise(code, scale, group=128):
-    rows = code.reshape(-1, group).float() * scale
-    return rows.reshape(code.shape)             # back to bf16 inputs
+def quantise_group(w, bits=4, group=128):
+    """Symmetric signed codes (one per int8, not packed) and scales.
+    w.numel() must be a multiple of group."""
+    qmax = 2 ** (bits - 1) - 1                  # 7 for 4-bit: -8..7
+    rows = w.reshape(-1, group).float()         # one scale per group
+    scale = (rows.abs().amax(-1, keepdim=True) / qmax).clamp_min(1e-8)
+    code = (rows / scale).round().clamp(-qmax - 1, qmax)
+    return code.to(torch.int8), scale
+
+def dequantise(code, scale, shape):
+    return (code.float() * scale).reshape(shape).to(torch.bfloat16)
 ```
 
 Rounding naively costs quality because weights are not independent: one
@@ -1049,7 +1080,8 @@ Activations are harder, because a handful of channels run an order of
 magnitude above the rest across every layer and per-tensor activation
 quantisation fails on them. SmoothQuant migrates the difficulty —
 divide those weights by a per-channel scale, multiply the matching
-activations by it — so FP8 needs none of it in training.
+activations by it — which lets weights and activations both be quantised
+to INT8 after training.
 
 | Format | Bytes per weight | 70B resident | Typical quality cost | Notes |
 |---|---|---|---|---|
@@ -1201,8 +1233,10 @@ overflow: tokens past C are dropped (training) or rerouted (serving)
 aux:     L_aux = N × Σ_i f_i · P_i   f_i = share routed, P_i = score
 ```
 
-Dropped tokens are the tax: training drops a few percent of bypasses
-as harmless noise, but at inference a drop silently loses content, so
+This is the classic fixed-capacity design (GShard, Switch); many newer
+training stacks route without dropping. Where capacity is enforced,
+dropped tokens are the tax: training tolerates a few percent of bypasses
+as noise, but at inference a drop silently loses content, so
 serving raises the capacity factor or routes overflow losslessly.
 Fine-grained designs (64 small experts rather than 8 large, plus one
 shared expert every token visits) give a finer combination and are
@@ -1302,8 +1336,9 @@ multimodal: image → patches → projector → same stream as text tokens
 ```
 
 Beyond attention, state-space models such as Mamba keep a fixed-size
-recurrent state, h_t = A h_(t−1) + B x_t with A, B and C selected by
-the input, so sequence cost is linear — the trade is retrieval, since
+recurrent state, h_t = A h_(t−1) + B x_t. In Mamba the step size and
+the B and C projections depend on the input, which makes the recurrence
+selective. Sequence cost is linear — the trade is retrieval, since
 a recurrent state only retains what it compressed, hence the
 compromise of a few attention layers inside an SSM body. Multimodal
 follows the same reduction: a vision encoder turns patches into
@@ -1374,8 +1409,9 @@ def run_turn(messages, tools, registry, max_rounds=6):
 ```
 
 The round budget matters: a model that calls, dislikes and re-calls a
-tool does so until the tokens run out — free-text JSON fails 1% of
-calls, a thousand incidents per million.
+tool does so until the tokens run out — if free-text
+JSON failed even 1% of calls, that would be ten thousand failures per
+million.
 
 Context engineering is the discipline of what fills the window: system
 prompt, history and retrieved documents. Pin the prompt and prefix-
@@ -1386,10 +1422,14 @@ prompt is how "ignore previous instructions" starts working.
 
 Guardrails sit on both sides: a fast classifier on input, before the
 expensive model, and schema and policy checks on output — tool
-arguments, PII, citations — each with its own failure path. Autoscale
+arguments, PII, citations — each with its own failure path. Treat
+retrieved documents and tool results as untrusted data: **prompt
+injection** hides instructions in them, and no classifier removes the
+risk completely, so limit what the model is *permitted* to do and
+require confirmation for consequential actions. Autoscale
 on queue depth, not GPU utilisation: a saturated card reads 99% busy
 at one queued request and at fifty (entry 11). Cost is arithmetic:
-output tokens cost three to four times input, so a 600-token reply at
+output tokens are usually priced at several times input, so a 600-token reply at
 10 USD per million output costs 0.006 USD. Timeouts, hedges, circuit
 breakers and pinned versions transfer unchanged; failure modes are in
 [mistakes](../mistakes/README.md).
@@ -1538,8 +1578,8 @@ The bus sets the floor for anything that crosses it. A pinned copy over
 PCIe 4.0 x16 moves 24-26 GB/s in each direction
 ([gpu](../gpu/README.md), entry 3), so a cold load of a 140 GB model is
 about six seconds — fine at startup, fatal per step. That is why decode
-reads weights from device memory at a ~70 ms floor for a 70B (entry 9)
-rather than streaming them from host at 5 GB/s, and why checkpoint
+reads weights from device memory at a ~70 ms floor for a 70B (entry 9):
+streaming them from host at ~25 GB/s would take over 5 s per token. It is also why checkpoint
 saves are scheduled events: 140 GB device-to-host at 25 GB/s is a
 5.6-second stall of every rank unless the copy is chunked and overlapped.
 
@@ -1567,7 +1607,7 @@ uniformly slow.
 CPU inference is then a legitimate regime rather than a failure: a 7B
 at int4 is about 4.5 GB of weights, and a modern desktop streams DRAM
 at ~60 GB/s, giving a decode floor near 15 tokens/s where a 4090 with
-the same weights at ~1 TB/s floors near 100. The CPU wins on cost,
+the same weights at ~1 TB/s floors above 200. The CPU wins on cost,
 privacy and thermals; it loses on throughput, batch size and long
 context. The tokenizer is always on the CPU, so a 5,000-token prompt
 pays a few milliseconds of Python and merge-table lookups before the
@@ -1606,7 +1646,10 @@ JSON header describing every tensor's dtype, shape and byte offset,
 followed by raw little-endian payload, mmap-able and free of executable
 content. GGUF is llama.cpp's single-file container: quantised tensor
 types, tokenizer and metadata baked in, one file a complete model.
-PyTorch `.pt`/`.bin` is pickled Python — expressive and unsafe to load.
+PyTorch `.pt`/`.bin` is pickle-based — loading an untrusted one can run code.
+Since PyTorch 2.6, `torch.load` defaults to `weights_only=True`, which
+restricts what is unpickled; passing `weights_only=False` restores full
+pickle execution.
 ONNX and similar IRs export a graph for cross-runtime execution.
 Checkpoints (weights plus optimizer state, entry 5) are a fourth thing
 entirely and are never shipped.
@@ -1627,7 +1670,8 @@ model/
 
 A safetensors file is a header, then bytes. The header is JSON: for
 each tensor, its dtype, shape and a `[begin, end)` offset into the
-payload. Because offsets are absolute and the payload is dense, the
+payload, relative to the end of the header. Because the offsets are
+known up front and the payload is raw, the
 reader mmaps the file and touches only the pages a load needs — a cold
 load streams each shard once from NVMe at ~7 GB/s, and a warm load is
 page-cache reads. There is no interpreter in the load path: unlike
@@ -1857,11 +1901,15 @@ after quantisation, and it is reversible only at the artefact boundary
 Accelerate, then FSDP or DeepSpeed for sharding (entry 6), Megatron-LM
 for very large runs, and fine-tuning kits (axolotl, Unsloth,
 LLaMA-Factory) that wrap PEFT and QLoRA (entry 7). Inference:
-throughput servers (vLLM, SGLang, TensorRT-LLM, TGI) that own
+throughput servers (vLLM, SGLang, TensorRT-LLM) that own
 scheduling and paged caches; lightweight runtimes (llama.cpp, Ollama,
 MLX, ExLlamaV2) optimised for one user and modest hardware; and
 serving infrastructure (Triton Inference Server, ONNX Runtime) that
 hosts whatever was exported.
+
+Hugging Face's Text Generation Inference (TGI), once a common choice, is
+in maintenance mode as of this check (November 2026); its README points
+new users to vLLM, SGLang and local engines.
 
 **How.** The training stack, layer by layer:
 
@@ -2107,8 +2155,8 @@ whole pass: a ladder tuned on 800-token prompts is wrong for 8,000.
 
 ## 25. Consumer-grade GPUs: training and inference on one card ★
 
-**Why.** The RTX-class card in a desktop is the most common LLM
-hardware on earth, and it differs from the datacentre cards every other
+**Why.** An RTX-class desktop card is a very common way to run a model
+yourself, and it differs from the datacentre cards every other
 entry assumes in ways that decide the real numbers: 12 to 32 GB rather
 than 80, no ECC, no NVLink on the current generation, thermals instead of
 steady server clocks, and a driver that resets the card if a kernel
@@ -2135,7 +2183,7 @@ confident garbage rather than a machine check; no NVLink on the 4090
 means two cards talk over PCIe, where peer-to-peer DMA between GeForce
 cards is restricted and NCCL falls back to host-staged copies. The
 3090's optional bridge is the one consumer exception. The 3060 is the
-odd entry here: half the FP32 of the pack, but 12 GB at a price and a
+odd entry here: about a third of a 3090's FP32, but 12 GB at a price and a
 170 W envelope nothing else matched for years, which made it the
 default budget LLM card and the baseline for the 12 GB numbers below.
 
@@ -2147,7 +2195,7 @@ default budget LLM card and the baseline for the 12 GB numbers below.
 | 8B | int4 | ~5 GB | most of the card | long context or many streams |
 | 13B | int4 | ~7 GB | comfortable | llama.cpp sweet spot |
 | 70B | int4 | ~36 GB | — | needs 2 cards or offload |
-| 70B | int4, partial offload | 24 GB on card + host | CPU layers | ~10-20 tok/s class |
+| 70B | int4, partial offload | 24 GB on card + host | CPU layers | usually low single-digit tok/s |
 
 On 12 GB — the 3060's budget tier, roughly 11 GB usable once the
 desktop compositor has taken its cut — the arithmetic is tighter but
@@ -2159,7 +2207,7 @@ the verdicts are still arithmetic. The usual table, re-derived:
 | 7-8B | int8 | ~8 GB | fits, less KV headroom than Q4 |
 | 7-8B | bf16 | 16 GB | no — does not fit, at all |
 | 13-14B | int4 | 7-9 GB | fits; 8k context only if the quant is lean |
-| 70B | int4 | ~36 GB | no; partial offload at 360 GB/s is ~5 tok/s |
+| 70B | int4 | ~36 GB | no; partial offload leaves most layers on the CPU, ~1-3 tok/s |
 
 The 12 GB lesson generalises: int4 weights plus a few gigabytes of KV
 (entry 10) is the whole budget, so a 7-8B at Q4_K_M with 8k context
@@ -2186,9 +2234,11 @@ streams 100-160 tok/s on a 4090 and 35-50 on a 3060 — the ratio is
 essentially the bandwidth column, 360 against 1008 GB/s; a 3090 sits
 within ~10% of a 4090 on decode for the same reason. A 13B runs 60-90
 on a 4090 and 18-25 on a 3060; on 24 GB a 70B at Q4 can only be
-partially offloaded — about half the layers on card, the CPU computing
-the rest — for 10-20 tok/s, while on 12 GB that same trick is not worth
-running. vLLM or SGLang is the answer as soon as a second user appears:
+partially offloaded — roughly 55-60% of the layers on card, the CPU
+computing the rest. The CPU part sets the pace: reading ~15 GB of
+weights per token at 60-100 GB/s takes 150-250 ms, so expect only
+about 4-7 tok/s at best, and less in practice. On 12 GB the same trick
+is rarely worth running. vLLM or SGLang is the answer as soon as a second user appears:
 the batching of entry 11 is exactly what either card is starved for at
 batch 1, and a 3060 serving two or three streams of an 8B Q4 can beat
 a 4090 serving one at batch 1.

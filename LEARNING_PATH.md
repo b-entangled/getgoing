@@ -27,15 +27,21 @@ later systems examples.
    sizing.
 4. [Rust](rust/README.md) — ownership, borrowing, traits, async,
    concurrency, unsafe and compiler/runtime tradeoffs.
-5. [Focused Go concepts](concepts/README.md) — interfaces, errors,
+5. [Rust fundamentals](rust/FUNDAMENTALS.md) — moves, borrowing,
+   lifetimes, traits, iteration and errors.
+6. [Advanced Rust](rust/ADVANCED.md) — trait design, variance, atomics,
+   async internals, `unsafe`, FFI and performance.
+7. [Rust pitfalls](rust/PITFALLS.md) — panics, lock and async traps,
+   leaks and build surprises.
+8. [Focused Go concepts](concepts/README.md) — interfaces, errors,
    generics, synchronization and tests.
-6. [Go construction idioms](idioms/README.md) — functional options and
+9. [Go construction idioms](idioms/README.md) — functional options and
    configuration design.
-7. [Go pitfalls](mistakes/README.md) — common mistakes and their fixes.
-8. [Creational patterns](creational/README.md) — object construction.
-9. [Structural patterns](structural/README.md) — composition and
+10. [Go pitfalls](mistakes/README.md) — common mistakes and their fixes.
+11. [Creational patterns](creational/README.md) — object construction.
+12. [Structural patterns](structural/README.md) — composition and
    boundaries.
-10. [Behavioral patterns](behavioral/README.md) — collaboration and
+13. [Behavioral patterns](behavioral/README.md) — collaboration and
    control flow.
 
 ## 2. Runtime and execution
@@ -155,7 +161,8 @@ progression as an offline-friendly reader on a device.
 
 - **Go application developer:** tiers 1–2, then the system-design guide
   that matches your work.
-- **Rust systems developer:** Rust → program execution → Linux and
+- **Rust systems developer:** Rust → fundamentals → pitfalls → advanced →
+  program execution → Linux and
   networking → the hardware or service guides relevant to the project.
 - **Systems engineer:** tiers 2–4, then the GPU or LLM guides as needed.
 - **LLM inference engineer:** GPU internals → networking → database

@@ -201,8 +201,9 @@ trade made once per algorithm. Monte Carlo uses the observed return G_t:
 unbiased, because it is the definition, but every random event in the
 rest of the episode enters the number, so the variance is enormous.
 Temporal-difference learning bootstraps one step toward r + γV(s'): low
-variance, but biased while V is wrong, and V starts wrong. TD(0) is the
-dial between them:
+variance, but biased while V is wrong, and V starts wrong. TD(λ) and
+n-step returns are the dials between them: λ = 0 (TD(0)) bootstraps after
+one step, and λ = 1 recovers Monte Carlo. The two ends are:
 
 ```text
 δ_t = r_t + γ V(s_{t+1}) − V(s_t)             (TD error)
@@ -404,10 +405,16 @@ expectation's dependence on θ onto the integrand:
 Read it as an instruction: scale the gradient of the log-probability of
 what you did by how well the rest of the episode went. Positive G_t
 pushes that action up, negative pulls it down, no value function needed.
-Continuous actions come free — a Gaussian policy's `rsample` is
-differentiable, so the same line optimises a torque with no argmax.
+Continuous actions come free: sample from a Gaussian policy and use the
+same `log_prob` term, with no argmax. REINFORCE does not differentiate
+through the sample; reparameterised sampling (`rsample`) belongs to the
+different, pathwise gradient used by methods such as SAC.
 
-The estimator is unbiased and noisy, and the noise is where the
+One subtlety: for the *discounted* objective written above, the exact
+gradient also weights term t by γ^t. The common form shown here and in
+the code drops that factor, which is a deliberate, widely used bias.
+
+With that factor the estimator is unbiased, and it is noisy either way, and the noise is where the
 engineering goes: G_t contains every random event after step t, so its
 variance grows with episode length. The fix is a baseline — subtract any
 function of the state that does not depend on the action and the
@@ -443,7 +450,7 @@ for episode in range(500):
         done = term or trunc
         logps.append(dist.log_prob(a)); rewards.append(r)
     G = discounted(rewards)
-    b = G.mean()                                  # baseline: one line
+    b = G.mean()          # simple baseline (uses this episode: slight bias)
     loss = -torch.stack([lp * (g - b) for lp, g in zip(logps, G)]).mean()
     opt.zero_grad()
     loss.backward()
@@ -456,8 +463,9 @@ maze where nothing happens until the last step and it needs thousands of
 episodes: every early step inherits one noisy scalar.
 
 **Advantages.** Simple: 40 lines and one loss, with no target network,
-no replay buffer and no terminal-flag subtleties. The estimator is
-unbiased, so it optimises the true objective rather than a surrogate.
+no replay buffer and no bootstrapping. With the discount factor included
+and a baseline independent of the sampled returns, the gradient estimate
+is unbiased for the stated objective.
 Continuous and stochastic policies are native, with no argmax and no
 exploration noise bolted on top.
 
@@ -713,12 +721,12 @@ Normalise rewards and observations before the first layer: a reward in
 scale no fixed learning rate suits, and γ near 1 with unclipped rewards
 yields targets of order 100.
 
-And the classic bug, which costs an afternoon and a GPU every time:
-computing the target as `tgt(s2)` inside the loss keeps the target
-network in the autograd graph, so `loss.backward()` walks into it and
-either OOMs or trains the target. Compute the target under
-`torch.no_grad()`, or `.detach()` a tensor that already exists — autograd
-tracks any operation on a leaf it knows. The other half of that
+And a classic bug: computing the target with gradients enabled keeps it
+in the autograd graph, so `loss.backward()` also differentiates through
+the target. That wastes memory and fills the target network's gradients;
+and if the target comes from the *online* network, it changes the update
+itself (a different algorithm from the semi-gradient one intended).
+Compute the target under `torch.no_grad()`, or `.detach()` it. The other half of that
 discipline is one device transfer per batch: `obs.to(device)` at push or
 sample time, never per element.
 
@@ -1190,8 +1198,10 @@ The Double target is two lines on top of entry 4's loop:
 ```python
 with torch.no_grad():
     next_a = q_online(next_s).argmax(1, keepdim=True)   # online selects
-    next_q = q_target(next_s).gather(1, next_a)         # target evaluates
-    target = r + gamma * next_q * (1 - done)
+    next_q = q_target(next_s).gather(1, next_a).squeeze(1)  # target evaluates
+    # r and terminal are shape (B,); without squeeze, (B, 1) would
+    # broadcast against them into a silent (B, B) target
+    target = r + gamma * next_q * (1 - terminal)
 ```
 
 C51 turns Q into a categorical distribution over fixed atoms
@@ -1249,7 +1259,8 @@ entirely inside imagination, taking one real step per batch.
 **How.** The search loop, one pass:
 
 ```text
-select:   root → child,  UCT(s, a) = Q(s, a) + c · sqrt(ln N(s) / N(s,a))
+select:   UCT:   Q(s,a) + c · sqrt(ln N(s) / N(s,a))           (classic)
+          PUCT:  Q(s,a) + c · P(s,a) · sqrt(N(s)) / (1 + N(s,a))  (AlphaZero)
 expand:   first visit → new node, prior P(s, ·) from the network
 evaluate: value v(s) from the same network — no rollouts needed
 backprop: v unwinds the path; N and Q update on the way up

@@ -50,10 +50,11 @@ description for that trade, so that when someone says "the optimiser
 reordered this" you can name the stage, the machine and the guarantee
 they are arguing about.
 
-**How.** A compiler translates and optimises in one job. Translation is
-meaning-preserving: the same program, re-encoded into a lower-level
-language. Optimisation is not meaning-preserving but meaning-tightening
-— it may only change what no defined behaviour can observe. The stages
+**How.** A compiler translates and optimises in one job. Both must
+preserve the program's observable behaviour as the language defines it.
+Where the language leaves behaviour unspecified, the compiler may pick
+any permitted option, and where behaviour is undefined it owes nothing
+(entry 16). The stages
 they share are conventional, and this entry exists so the other fifteen
 have a map to stand on:
 
@@ -298,7 +299,7 @@ loop:
 
 SSA makes optimisation tractable because def-use chains are trivial to
 walk: propagation is a lookup, and two identical operations on identical
-operands are duplicates that global value elimination deletes:
+operands are duplicates that global value numbering (GVN) removes:
 
 ```llvm
 %a = add i32 %x, %y
@@ -330,15 +331,18 @@ MLIR added named dialects instead of stretching LLVM IR (entry 14). IRs
 too low, encoding one machine's quirks, so a second backend inherits
 them as assumptions. Tracing an optimisation bug back through lowering
 to the pass that chose it, which is what `-print-after-all` is for.
-Version skew: bitcode from an older clang is not always readable by a
-newer one, so shipping IR is a compatibility decision.
+Version skew: LLVM aims to let newer releases read older bitcode (within
+documented limits), but an older toolchain generally cannot read newer
+bitcode, and textual IR carries no such promise. Shipping IR is a
+compatibility decision.
 
 **In practice.** Emit the IR yourself: `clang -S -emit-llvm x.c -o -` for
 the front end's output, `opt -passes='default<O2>' -S x.ll -o -` to run
 the pipeline, `llc x.ll -o -` for code selection, and `clang -Xclang
 -disable-llvm-passes` as the control: what the optimiser was handed.
-`clang -O2 -mllvm -print-passes` lists every pass name, and pairing it
-with `-Rpass=` (entry 5) turns the pipeline into a log.
+`opt --print-passes` lists the available pass names, and
+`opt -passes='default<O2>' -print-pipeline-passes` shows a pipeline;
+pairing that knowledge with `-Rpass=` (entry 5) turns it into a log.
 
 ---
 
@@ -541,16 +545,19 @@ it orders nothing, and the ways people get this wrong are catalogued in
 [mistakes](../mistakes/README.md). Atomics are the real mechanism, and
 their orders are a table you should be able to recite:
 
-| Order | What it guarantees | Typical use | Cost on x86 / ARM |
+| Order | What it guarantees | Typical use | Typical x86-64 / AArch64 code |
 |---|---|---|---|
-| seq_cst | global total order | lock-free algorithms | full fence / expensive |
-| acquire/release | paired hand-offs | queues, once-init flags | plain mov / DMB |
-| relaxed | atomicity only | counters, statistics | plain mov / plain mov |
+| seq_cst | one total order over seq_cst operations | algorithms needing agreement across variables | loads are `mov`, stores use `xchg` / `ldar`, `stlr` |
+| acquire/release | paired hand-offs | queues, once-init flags | plain `mov` / `ldar` (or `ldapr`), `stlr` |
+| relaxed | atomicity, no ordering of other memory | counters, statistics | plain `mov` / `ldr`, `str` |
 
-Release stores and acquire loads stop the compiler — and the hardware —
-from moving a load past the publication of the data it reads, which on
-real architectures means emitting fences and forbidding reordering the
-compiler would otherwise be entitled to perform.
+Read-modify-write operations cost more than loads and stores on both:
+x86 uses `lock`-prefixed instructions, which are full barriers.
+
+A release store keeps earlier writes from moving after it, and an acquire
+load keeps later reads from moving before it. Both constrain the compiler
+as well as the hardware, whether or not a separate fence instruction is
+needed.
 
 **Where it breaks.** Padding you did not ask for: a struct that grew by
 one field and crossed a cache-line boundary, so writes from two threads
@@ -641,8 +648,10 @@ information is complete.
 demangled symbols and their binding, `readelf -r a.o` shows relocation
 types, `readelf -d prog` lists dynamic dependencies, `ldd prog` resolves
 them, and `c++filt` decodes any mangled name you find. Catch missing
-symbols at link time instead of run time with `-Wl,-z,defs`, and
-catch accidental exports with `-Wl,--no-undefined`. For LTO, build both
+symbols in a shared library at link time with `-Wl,-z,defs` (the same
+check as `-Wl,--no-undefined`). Prevent accidental exports with
+`-fvisibility=hidden` or a linker version script, and verify with
+`nm -D --defined-only lib.so`. For LTO, build both
 objects with `-flto` (`gcc -flto -O2`) and use `-Wl,--print-gc-sections`
 to watch unused functions disappear — if nothing is removed, the
 visibility of your symbols is hiding them from the collector.
@@ -832,8 +841,10 @@ Those artefacts are packaged in containers, and the flags select them:
 | fatbin | container | cubins plus embedded PTX | shipping to unknown GPUs |
 | fatbin.h | C header | fatbin as a byte array | embedding in the binary |
 
-`-arch=sm_90` means "emit SASS for an H100"; `-arch=compute_90` means
-"emit PTX and let the driver compile it at run time". A release build
+`-arch=sm_90` on its own is shorthand that emits SASS for `sm_90` **and**
+embeds `compute_90` PTX; `-arch=compute_90` embeds only PTX, which the
+driver compiles at run time. To ship SASS without PTX you have to ask for
+it with explicit `-gencode` (or `-code`) options. A release build
 repeats `-gencode=arch=compute_90,code=sm_90` once per architecture and
 adds one `code=compute_90` entry, so a future GPU can still load the
 kernel. The driver JIT runs at first launch and caches its SASS under
@@ -873,9 +884,10 @@ cuobjdump -sass app | less
 nvdisasm -c app.cubin
 ```
 
-**Where it breaks.** Shipping `-arch=sm_80` to a lab full of H100s: the
-driver finds no PTX for sm_90 and reports "no kernel image is available
-for execution" — at first launch, not at build. Omitting the
+**Where it breaks.** Shipping only `sm_80` SASS
+(`-gencode=arch=compute_80,code=sm_80`) to a lab full of H100s: the
+fatbin has neither `sm_90` code nor PTX, so the driver reports "no kernel
+image is available for execution" — at first launch, not at build. Omitting the
 `code=compute_XX` entry from every `-gencode`, so the fatbin carries
 SASS for today's cards and nothing for tomorrow's: forward compatibility
 silently gone. First-run latency in a service nobody warmed, paying the
@@ -920,13 +932,13 @@ single thread's timeline. Maths passes follow, and this is where the
 first real contract appears. `-use_fast_math` is not a hint, it is a
 set of promises on your behalf: flush denormals to zero in and out
 (FTZ/DAZ), replace `sqrtf(x)` with `rsqrtf`-style approximations and
-reciprocals, allow the standard library's approximate `sinf` and `cosf`,
-and permit FMA contraction — fusing `a*b+c` into one instruction that
+reciprocals, substitute faster approximate versions of many single-
+precision maths functions, and permit FMA contraction — fusing `a*b+c` into one instruction that
 rounds once. What breaks, precisely: results in the denormal range
 become zero, which can stall iterative solvers that converge through
 them; reciprocal and sqrt approximations trade roughly 1-2 ulp of error
-for throughput; and signed zero and NaN distinctions are no longer
-respected. `--fmad=true` is the narrower version — contraction only,
+for throughput. Check the nvcc documentation for your toolkit for the
+exact list. `--fmad=true` is the narrower version — contraction only,
 IEEE rounding everywhere else — and it is the default, so you get FMA
 merging whether or not you asked.
 
@@ -1032,7 +1044,7 @@ toolchain weight:
 |---|---|---|---|---|
 | CUDA | native, full feature set | not portable | high | nvcc, one vendor |
 | HIP | hipify, near-native | native | medium | hipcc (clang + LLVM) |
-| SYCL | DPC++ (CUDA backend) | AdaptiveCpp, hipSYCL | low | per-vendor compilers |
+| SYCL | DPC++ (CUDA backend) or AdaptiveCpp | DPC++ (HIP backend) or AdaptiveCpp | low | per-vendor backends |
 | Triton | PTX via NVPTX | LLVM AMDGPU | low-medium | Python + MLIR |
 
 **Where it breaks.** Warp-size assumptions baked into indexing maths —
@@ -1175,7 +1187,7 @@ instruction back to a source line. The flags themselves are a menu:
 | -O2 | the standard bargain: inline, GVN, vectorise | longer builds |
 | -O3 | more inlining and unrolling | code size, occasionally slower |
 | -Os / -Oz | fit in cache or a flash chip | throughput |
-| -Ofast | -O3 plus non-IEEE rewrites | not for numerics you must trust |
+| -Ofast | -O3 plus non-IEEE rewrites (deprecated in recent Clang; prefer spelling out `-O3 -ffast-math`) | not for numerics you must trust |
 
 `-march=native` produces binaries that SIGILL on older machines — fatal
 for CI images and packages, fine for one benchmark box. LTO (`-flto`)

@@ -247,7 +247,40 @@ The effective boundary should be reasoned about as a combination of:
 4. Device access, host namespaces, host paths and runtime configuration.
 5. Cgroup resource boundaries and network/storage plugin behavior.
 
-## 6. Useful node-side inspection
+## 6. Recent changes that affect operations
+
+Checked against kubernetes.io in November 2026, when the supported
+releases were 1.35, 1.36 and 1.37. Confirm the state for your cluster's
+version and feature gates.
+
+| Change | State in the documentation | Why it matters |
+|---|---|---|
+| Sidecar containers (an init container with `restartPolicy: Always`) | stable since 1.33 | starts before the app containers, keeps running beside them, and is stopped after them, so proxies and log shippers no longer block Job completion |
+| In-place Pod resize | stable since 1.35 | CPU and memory can change without recreating the Pod; check the resize status and each resource's `resizePolicy`, because some changes restart the container |
+| cgroup v1 | deprecated in 1.35; by default the kubelet will not start on a cgroup v1 node | verify node operating systems before upgrading; `failCgroupV1: false` is a temporary opt-out |
+| User namespaces (`hostUsers: false`) | stable since 1.36 | root in the Pod maps to an unprivileged host user, with runtime, kernel and filesystem requirements |
+| Dynamic Resource Allocation | stable (the docs list 1.35) | structured requests for GPUs and other devices, beyond counted extended resources |
+| kube-proxy IPVS mode | deprecated in 1.35, with removal announced for later releases | plan a move to `nftables` (kernel 5.13 or later) or `iptables`; `iptables` is still the default in 1.37, so set the mode explicitly |
+| ingress-nginx controller | retired; best-effort maintenance ended in March 2026 | existing installs keep running but receive no security fixes; migrate to a maintained controller or to Gateway API |
+
+---
+
+## 7. Common Kubernetes pitfalls
+
+| Pitfall | Consequence | Safer practice |
+|---|---|---|
+| A liveness probe that checks a database | one dependency outage restarts every replica and deepens the incident | liveness should detect a stuck *process*; put dependency health in readiness, carefully |
+| No startup probe on a slow-starting app | liveness kills it before it is ready, in a loop | add a startup probe |
+| No memory request or limit | poor placement, and the Pod is an early eviction or OOM candidate | set requests from measurements |
+| `latest` or another moving tag | replicas can run different code; rollback is ambiguous | deploy immutable versions or digests |
+| Ignoring `SIGTERM` | in-flight requests are cut at the end of the grace period | stop accepting, drain, then exit |
+| Assuming endpoint removal is instantaneous | traffic still arrives while shutting down | keep serving briefly while draining |
+| A PodDisruptionBudget treated as an availability guarantee | it limits voluntary evictions, not crashes or node failure | add spread constraints and enough replicas |
+| Secrets assumed encrypted | Secret values are only base64 encoded in the API object | enable encryption at rest and restrict RBAC |
+
+---
+
+## 8. Useful node-side inspection
 
 These commands help connect API state to host processes and kernel
 configuration. They require suitable node access and runtime tools.

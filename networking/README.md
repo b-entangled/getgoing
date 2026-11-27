@@ -319,9 +319,11 @@ appended on export and rejected on receipt if your own ASN already
 appears — which is the loop check. A full table is about a million
 prefixes today, and the decision among them runs LOCAL_PREF (your own
 policy, higher wins) then shortest AS_PATH, then the neighbour's MED,
-then eBGP over iBGP, then IGP cost to the exit. RFC 4271 deliberately
-leaves the selection algorithm implementation-defined, so two vendors may
-legitimately pick different exits for the same prefix.
+then eBGP over iBGP, then IGP cost to the exit. That is a simplification:
+RFC 4271 defines the decision process and tie-breaking, but local
+preference comes from each operator's policy and vendors add their own
+steps and defaults, so two routers may choose different exits for the same
+prefix.
 
 Traffic follows contracts: transit customers' prefixes are carried
 anywhere, peer prefixes only for each side's own customers, upstream
@@ -741,8 +743,9 @@ RDNSS or DHCPv6. Neither helps if something answers that should not.
 
 **Where it breaks.** A rogue DHCP server on the segment answers first
 and hands out a gateway it controls, and every packet from that host is
-then silently forwarded through the attacker — which is why untrusted
-ports get port-based segregation. An exhausted scope leaves new machines
+then silently forwarded through the attacker — which is why managed
+switches offer DHCP snooping, which accepts server replies only on
+trusted ports. An exhausted scope leaves new machines
 on 169.254 link-local addresses that route nowhere. A stale lease handed
 to a second host produces a duplicate-address conflict, and a relay
 agent missing its helper address means PXE boot and first boot simply

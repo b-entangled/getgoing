@@ -154,8 +154,10 @@ service-proxy implementation observes Service and EndpointSlice changes and
 programs a node data plane to translate or route Service traffic to an
 endpoint.
 
-On Linux, kube-proxy modes include iptables and nftables (and IPVS on
-versions/configurations that support it). These modes install kernel rules;
+On Linux, kube-proxy modes include iptables and nftables. IPVS mode has
+been deprecated since Kubernetes 1.35 and is scheduled for removal. In
+1.37 the default is still iptables, with a change to nftables announced
+for a future release. These modes install kernel rules;
 they do not normally proxy every request through a user-space process. The
 first packet to a ClusterIP is matched to a backend, often using DNAT and
 conntrack state; subsequent packets follow connection tracking. CNI plugins
@@ -170,7 +172,10 @@ Endpoint readiness matters. A running but unready Pod is generally excluded
 from normal Service traffic. `NodePort`, `LoadBalancer`, Ingress and Gateway
 API are distinct exposure layers: Service proxying is not the same as an
 HTTP reverse proxy or cloud load balancer. Ingress is stable but frozen;
-Kubernetes documentation points new feature work toward Gateway API.
+Kubernetes documentation describes Gateway API as its successor. The
+widely used ingress-nginx *controller* project is retired (maintenance
+ended in March 2026); that is separate from the Ingress API itself, which
+other controllers still implement.
 
 Kubernetes DNS is provided by a cluster DNS implementation (commonly
 CoreDNS), which watches Services/Pods and answers names. DNS resolution

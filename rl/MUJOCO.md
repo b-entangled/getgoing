@@ -403,6 +403,22 @@ The official Python package exposes MuJoCo's native API:
 python -m pip install mujoco gymnasium
 ```
 
+**MuJoCo 4.0** (November 2026; 4.0.1 was the latest when this was
+checked) has breaking changes, according to its changelog:
+
+| Change | What to do |
+|---|---|
+| The Python distribution is split into `mujoco-core`, `mujoco-studio` and `mujoco` | when upgrading, `pip uninstall -y mujoco`, then `pip install mujoco`; classic rendering and the viewer without Studio use `mujoco-core[rendering]` |
+| Python 3.10 support removed | upgrade the interpreter |
+| `composite` elements and the `cable` plugin removed | migrate to 1D `flexcomp` with `elasticity` |
+| RK4 is now fourth order for ball and free joints; `sidesite` tendon wrapping and several flex stiffness rules changed | re-validate trajectories and any calibration against real data |
+| The compiler rejects some previously accepted models, including duplicate includes | compile every model in CI before upgrading |
+| `headlight.active` now defaults to `auto` | set it explicitly if rendered observations must not change |
+
+The example in this guide uses none of the removed elements, but it was
+not re-run against 4.0. Older checkpoints should be evaluated with the
+simulator version that trained them before you compare results.
+
 Pin the Python, MuJoCo, Gymnasium and RL-library versions for each
 experiment. Keep training configuration, model XML, random seeds and
 policy checkpoints together.

@@ -31,6 +31,12 @@ one are [distributed](../distributed/README.md); the building blocks
 you can copy are [sdesign](../sdesign/README.md); and the ways people
 get this wrong are [mistakes](../mistakes/README.md).
 
+Figures use the **H100 SXM (Hopper)** as the worked example because its
+numbers are well documented. Newer parts move the numbers, not the model:
+Blackwell-generation B200, for example, has about 180 GB of HBM3e per GPU
+at roughly 8 TB/s and a faster NVLink. Recompute ratios from the
+datasheet of the card you actually use.
+
 ---
 
 ## 1. Why a GPU is a different machine: SIMT and the streaming multiprocessor
@@ -58,8 +64,9 @@ coalescing (entry 9) are both consequences of this one choice.
 
 Each streaming multiprocessor is a small chip in its own right: four
 warp schedulers, separate FP32 and INT32 pipelines, tensor cores, a
-64K-entry register file (256 KB), 228 KB of shared memory plus L1, an
-L2 slice and a path to HBM. An H100 SXM carries 132 of them — 16,896
+64K-entry register file (256 KB), 256 KB of memory split between L1 cache
+and shared memory (up to 228 KB as shared), and a path to the device-wide
+L2 and HBM. An H100 SXM carries 132 of them — 16,896
 FP32 lanes, a ~1.98 GHz boost clock and 50 MB of L2 shared by the
 whole device.
 
@@ -68,8 +75,8 @@ whole device.
 | Cores / threads | 96 / 192 (SMT) | 132 SMs / 64 warps resident each |
 | Clock | ~3.7 GHz boost | ~1.98 GHz boost |
 | Hides latency with | caches, OoO, prediction | 2,048 threads resident/SM |
-| On-chip cache | 384 MB L3 | 50 MB L2 + 228 KB shared/L1 per SM |
-| Device memory | ~50-90 GB/s DDR5 | 3.35 TB/s HBM3, 80 GB |
+| On-chip cache | 384 MB L3 | 50 MB L2 + 256 KB shared/L1 per SM |
+| Memory bandwidth | ~460 GB/s peak (12 channels DDR5-4800) | 3.35 TB/s HBM3, 80 GB |
 | Optimises for | one thread finishing fast | every thread finishing together |
 
 Occupancy is that idea made countable, so it belongs up front: the
@@ -228,12 +235,15 @@ GPUs behind one shared PCIe switch whose x16 uplink is oversubscribed:
 each gets half exactly when both are busy. Access Control Services on
 the root port forcing every peer-to-peer transaction through the IOMMU,
 which turns GPUDirect RDMA into a slow path — the classic fix is
-disabling ACS in BIOS or clearing the capability. NIC and GPU on
+disabling ACS in BIOS or clearing the capability. ACS is an isolation
+feature, so disabling it weakens separation between devices; do not do it
+on hosts that pass devices through to untrusted guests. NIC and GPU on
 different NUMA sockets, so traffic crosses the inter-socket link too.
 
-**In practice.** `nvidia-smi topo -m` first: `PIX` (same switch) and
-`NODE` (same NUMA) are what you want, `SYS` (cross-socket) and `PHB`
-(host bridge) are the slow ones. Check link health with
+**In practice.** `nvidia-smi topo -m` first. From closest to farthest:
+NVLink (`NV#`), `PIX` (one PCIe bridge), `PXB` (several PCIe bridges),
+`PHB` (through the CPU's host bridge), `NODE` (across host bridges within
+a NUMA node) and `SYS` (across the inter-socket link). Check link health with
 `nvidia-smi nvlink -s` and `nvidia-smi nvlink -e` (replay errors).
 Measure the wire with the `bandwidthTest` sample rather than trusting
 the spec sheet, and watch copy time against kernel time in Nsight
@@ -262,8 +272,9 @@ the split at compile time or per kernel.
 Then L2 — 50 MB shared by every SM on the H100, 40 MB on the A100 — as
 the last line of defence before HBM: 80 GB of HBM3 on the package,
 3.35 TB/s on an H100 SXM, ~2 TB/s on an A100 80 GB. That final number is
-the one that matters: host DDR5 gives you 50-100 GB/s per channel pair,
-so HBM is 10-40× faster, and it exists purely to keep 16,896 FP32 lanes
+the one that matters: a desktop with two DDR5 channels reaches roughly
+60-100 GB/s and a 12-channel server socket a few hundred, so HBM is
+several to tens of times faster, and it exists purely to keep 16,896 FP32 lanes
 from starving. A machine with 67 TFLOPS of FP32 and 3.35 TB/s of memory
 needs 20 FLOP per byte to be compute-bound; most real kernels are not.
 
@@ -271,7 +282,7 @@ needs 20 FLOP per byte to be compute-bound; most real kernels are not.
 |---|---|---|---|
 | Registers | the compiler, per thread | 256 KB per SM (64K × 32-bit) | ~1 cycle |
 | Shared memory | you, per block | up to 228 KB per SM | ~20-30 cycles |
-| L1 | hardware | shares the 256 KB with shared | ~30-40 cycles |
+| L1 | hardware | shares a 256 KB block with shared memory | ~30-40 cycles |
 | L2 | hardware | 50 MB across all SMs | ~200 cycles |
 | HBM3 | `cudaMalloc` | 80 GB at 3.35 TB/s | ~400-600 cycles |
 | Host DDR5 | OS and `malloc` | 1 TB and up, via PCIe | plus a PCIe hop |
@@ -286,14 +297,14 @@ policy; the GPU hands it to you as `__shared__` arrays and
 registers per thread gets only 672 threads resident — 21 warps —
 capping occupancy before anything else is considered.
 
-**Where it breaks.** Static `__shared__` larger than the per-arch limit
-(48 KB without opt-in) fails the launch outright with
-`cudaErrorInvalidValue` at the bracket. Register pressure does not fail —
+**Where it breaks.** Statically declared `__shared__` memory is limited
+to 48 KB per block, and exceeding it fails to build. Register pressure does not fail —
 it spills to local memory, which is global memory in disguise: your
-kernel suddenly has bandwidth traffic you never wrote. Asking for more
-than 228 KB of dynamic shared memory needs an explicit
-`cudaFuncSetAttribute` opt-in, or the launch returns
-`cudaErrorInvalidValue` for a request that "should" fit. Capacity OOM
+kernel suddenly has bandwidth traffic you never wrote. A launch asking
+for more than 48 KB of *dynamic* shared memory per block needs an opt-in
+(`cudaFuncSetAttribute` with
+`cudaFuncAttributeMaxDynamicSharedMemorySize`), up to the device limit
+(227 KB on H100), or it fails with `cudaErrorInvalidValue`. Capacity OOM
 arrives mid-stream when activations plus weights plus the staging buffer
 exceed 80 GB. Treating L2 as free: two kernels streaming disjoint arrays
 of the same size fight over it and thrash.
@@ -318,14 +329,16 @@ apart. The need is one pointer that is valid on both sides so that code can
 be made correct first and made fast afterwards.
 
 **How.** `cudaMallocManaged(&p, n)` returns a single address the CPU and
-the GPU may both touch. Nothing migrates at allocation time: the first
-access on either side takes a page fault, the driver moves a whole page —
-on the order of 100 KB, not the 4 bytes you asked for — and the mapping
-updates. It is demand paging with the OS and the CUDA driver cooperating,
+the GPU may both touch. On Pascal and later GPUs under Linux, pages
+migrate on demand: a first access from either side takes a page fault,
+the driver moves a block far larger than the 4 bytes you asked for
+(granularity ranges from 4 KB to 2 MB, chosen by driver heuristics) and
+updates the mapping. Platforms without GPU page faulting, such as Windows,
+behave differently. It is demand paging with the OS and the CUDA driver cooperating,
 exactly the trick the page cache plays for files in
 [database](../database/README.md) and virtual memory plays in
-[linux](../linux/README.md), except the second consumer is a device that
-cannot take a fault handler itself.
+[linux](../linux/README.md), with the second consumer being a device whose
+faults the driver services.
 
 Three APIs steer it. `cudaMemPrefetchAsync(p, n, dev, stream)` moves the
 range ahead of the kernel that will read it, turning faults into a single
@@ -589,8 +602,9 @@ four bytes wide, one per lane per cycle: lane 0 to bank 0, lane 1 to
 bank 1, ..., lane 31 to bank 31, all in one access. Two lanes landing in
 one bank cannot be served together, so the access serialises — a conflict
 of *k* lanes costs *k* cycles instead of one. The standard fix is padding:
-declaring `float tile[33][32]` shifts each row's start bank by one, and
-the conflict disappears.
+declaring `float tile[32][33]` makes the row stride 33 words, so each
+row starts one bank later and a walk down a column no longer lands in a
+single bank.
 
 Whether any of it matters is decided by arithmetic intensity — FLOPs per
 byte of HBM traffic. An H100 delivers 67 TFLOPS of FP32 against 3.35
@@ -638,7 +652,8 @@ predictable from arithmetic before the profiler confirms it.
 **How.** The naive kernel is six lines and wrong in exactly one way. Each
 of the n² outputs reads a whole row of A and a whole column of B, so the
 device moves 2n³ floats — 8n³ bytes — to perform n³ fused multiply-adds.
-At n = 4096 that is 550 GB against 3.35 TB/s of HBM, a 164 µs floor, and
+At n = 4096 that is 550 GB against 3.35 TB/s of HBM, a floor of about
+164 ms if nothing were reused from cache, and
 the column reads are strided by n floats so they are not even coalesced
 (entry 9): real time lands several times higher.
 
@@ -754,8 +769,11 @@ ceil-divide, which silently computes only the aligned sub-matrix.
 measure 256, 512 and 1,024 — the right answer depends on register use and
 the rest of your pipeline, and 1,024 is not automatically better. Expect
 the tiled kernel to beat naive by 10-30× at n = 4096, and expect cuBLAS
-`sgemm` to beat your tiled kernel by another 2-5×: it uses tensor cores,
-double buffering and hand-tuned shapes. Metrics that prove the mechanism
+`sgemm` to beat your tiled kernel by a further wide margin: it is tuned
+for each architecture, with better tiling, prefetching and register use.
+(Tensor cores do not accelerate plain FP32 arithmetic; they help with
+formats such as FP16, BF16, TF32 and FP8.) Treat these ratios as rough
+expectations and measure. Metrics that prove the mechanism
 — global load sectors per request falling from ~8 to ~1, L2 hit rate
 rising, and achieved bandwidth moving from a few hundred GB/s toward
 2 TB/s. Build with `nvcc -O3 -arch=native matmul.cu -o matmul`, time with
@@ -789,10 +807,14 @@ hide behind.
 ```cuda
 cudaStreamCreate(&s_copy);
 cudaStreamCreate(&s_run);
-cudaEventRecord(&ready[i], s_copy);            // buffer i is filled
-cudaStreamWaitEvent(s_run, &ready[i], 0);      // s_run waits for it
-cudaMemcpyAsync(d_in, h[i], bytes, cudaMemcpyHostToDevice, s_copy);
+cudaEventCreate(&ready);
+cudaMemcpyAsync(d_in, h, bytes, cudaMemcpyHostToDevice, s_copy);
+cudaEventRecord(ready, s_copy);                // marks "after the copy"
+cudaStreamWaitEvent(s_run, ready, 0);          // s_run waits for that point
 kernel<<<grid, block, 0, s_run>>>(d_out, d_in, n);
+/* The order matters: an event recorded BEFORE the copy would complete
+   early and let the kernel read a half-written buffer. A real pipeline
+   also keeps one buffer and event per in-flight batch. */
 ```
 
 Events are both the ordering and the timing primitive inside that.
@@ -944,7 +966,7 @@ question is on the CPU side.
 | `cudaErrorIllegalAddress` | out-of-bounds indexing | `compute-sanitizer --tool memcheck` |
 | `cudaErrorMemoryAllocation` | OOM plus context overhead | `nvidia-smi`, smaller batch |
 | device-side assert / bad result | illegal index in device code | rebuild `-G`, printf, sanitizer |
-| Xid 31/43/79 in `dmesg` | device fell off the bus, VRAM ECC | [linux/DESIGNS](../linux/DESIGNS.md) |
+| Xid messages in `dmesg` | depends on the number: 31 is a GPU memory page fault, 43 a stopped channel, 79 a GPU that fell off the bus; ECC errors have their own codes | NVIDIA Xid documentation, [linux/DESIGNS](../linux/DESIGNS.md) |
 | no error, wrong answer | uninitialised memory, race | `initcheck`, `racecheck` |
 | "no kernel image is available" | missing or wrong `-arch` | rebuild with `-arch=native` |
 
@@ -996,9 +1018,10 @@ MIG (on A100 and H100) partitions the device into isolated instances —
 an A100 splits into up to seven instances (1g.5gb, 2g.10gb, 3g.20gb,
 7g.40gb), each with its own SMs, memory controller and L2, so a runaway
 in one slice cannot touch another's memory or timing, and each appears
-to the driver as a separate GPU. MPS instead lets several processes
-share the whole GPU concurrently, time-slicing their warps: higher
-utilisation, no isolation beyond fairness. The same
+to the driver as a separate GPU. MPS instead lets kernels from
+several processes run on the GPU concurrently, sharing its SMs: higher
+utilisation, much weaker isolation than MIG. (Without MPS or MIG, separate
+processes take turns by time-slicing.) The same
 sharing-versus-isolation tension at node scale is what
 [distributed](../distributed/README.md) works on; here it fits in one
 die. Without either, the default stays one process per GPU, because
@@ -1009,9 +1032,10 @@ For Go there are three realistic routes, in the order most teams should
 try them. First, run a Python or C++ worker process and talk to it over
 stdin/JSON or gRPC: no cgo, a crash or a wedged context kills only the
 worker, and you can restart it with a backoff. Second, call the CUDA
-runtime through cgo when you need the control — the cost is real: a
-blocking cgo call parks its P and holding a lock across it stalls the
-whole scheduler, as [internals](../internals/README.md) and the cgo
+runtime through cgo when you need the control — the cost is real: each
+cgo call adds overhead, a blocked call ties up an OS thread (the runtime
+can hand its P to another thread), and a Go lock held across it stalls
+every goroutine waiting for that lock, as [internals](../internals/README.md) and the cgo
 notes in [linux/DESIGNS](../linux/DESIGNS.md) describe. Third, a Go
 library with CUDA bindings such as gorgonia, for training-shaped code
 where its graph abstraction fits — do not expect the kernels you would
@@ -1020,8 +1044,8 @@ have written by hand (entry 12).
 **Where it breaks.** Kubernetes with no GPU scheduler: pods are placed by
 CPU and memory alone, so two jobs land on one card, both see 80 GB in
 `nvidia-smi` and one dies with OOM at hour three. Time-slicing without
-MIG advertised as isolation: the processes still share one context pool
-and one fault domain. A forgotten process holding a context — a leaked
+MIG advertised as isolation: it shares the device's memory with no
+per-tenant limit and does not isolate faults. A forgotten process holding a context — a leaked
 worker keeps hundreds of megabytes and its stream alive, and the card
 looks healthy while a quarter of it is unusable. Health checks that run
 `nvidia-smi` and nothing else: they miss Xid events, ECC escalation and
@@ -1034,9 +1058,13 @@ allocation failure.
 
 **In practice.** Inventory first: `nvidia-smi -L`, `nvidia-smi topo -m`,
 `nvidia-smi -pm 1`, and for shared boxes `nvidia-cuda-mps-control -d`.
-In Kubernetes, use the device plugin with either MIG profiles or
-time-slicing config, and a scheduler that actually places on
-`nvidia.com/gpu` — the default scheduler knows nothing about them. Set
+In Kubernetes, run the device plugin (with MIG profiles or time-slicing
+configuration as needed) and request `nvidia.com/gpu` in the container's
+resources. The default scheduler counts these extended resources once the
+plugin advertises them; pods that do not request them are not accounted
+for. Dynamic Resource Allocation, stable in current Kubernetes releases, is
+the newer and more expressive way to request devices when a
+driver supports it. Set
 `CUDA_VISIBLE_DEVICES` explicitly per worker so a bug cannot reach card
 2. Export DCGM fields (device memory, ECC, Xid, SM occupancy) instead of
 scraping `nvidia-smi` per second. In Go, the working pattern is one

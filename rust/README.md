@@ -96,8 +96,8 @@ edition = "2024"
 
 An edition selects a set of language and lint rules; it is not a separate
 language version and does not fragment the ecosystem. Cargo resolves
-dependencies, records exact selected versions in `Cargo.lock` for binary
-applications, builds dependency graphs, and supports workspaces for
+dependencies, records exact selected versions in `Cargo.lock` (commit it;
+dependents ignore a library's lockfile), builds dependency graphs, and supports workspaces for
 multiple related crates. `rustup toolchain` and `rust-toolchain.toml` can
 pin a version for reproducible development and CI.
 
@@ -154,10 +154,14 @@ fn first_even(values: &[i32]) -> Option<i32> {
 ```
 
 Patterns destructure tuples, enums, structs and references. `if let` and
-`while let` are concise forms for matching one interesting case. Rust
-2024 follows Rust 1.22+'s per-iteration semantics for `for` loop bindings
-declared with `let`; binding modes in patterns are edition-sensitive, so
-use the edition guide when migrating older code.
+`while let` are concise forms for matching one interesting case, and
+`let ... else` handles the "must match or leave" case. A `for` loop
+creates a fresh binding on each iteration, so closures made in the loop
+capture separate values. Binding modes in patterns are edition-sensitive,
+so use the edition guide when migrating older code.
+
+For deeper treatment see [Rust fundamentals](FUNDAMENTALS.md),
+[advanced Rust](ADVANCED.md) and [Rust pitfalls](PITFALLS.md).
 
 ---
 
@@ -390,11 +394,11 @@ safe. Avoid panicking for expected invalid user input.
 
 ## 10. Modules, crates, Cargo and build profiles
 
-A package is a compilation unit; a crate is a compiler input/output
-root. A binary crate has `main`; a library crate exposes a public API.
+A **crate** is the compilation unit: a tree of modules with one root
+file. A binary crate has `main`; a library crate exposes a public API.
 Modules (`mod`, `pub mod`, `use`) organize names and privacy inside a
-crate. Cargo packages group one or more crates and metadata in
-`Cargo.toml`; workspaces share dependency resolution and build artifacts
+crate. A Cargo **package** is described by one `Cargo.toml` and holds at
+most one library crate and any number of binary crates; workspaces share dependency resolution and build artifacts
 across packages.
 
 ```text
@@ -424,7 +428,7 @@ Smart pointers add a specific ownership policy:
 | `Box<T>` | One owner, heap allocation | Recursive types, large owned values, trait objects |
 | `Rc<T>` | Shared single-thread reference count | Shared immutable graph within one thread |
 | `Arc<T>` | Atomic shared reference count | Shared ownership across threads |
-| `Cell<T>` | Copy in/out mutation through `&Cell<T>` | Small `Copy` data, single-thread interior mutation |
+| `Cell<T>` | Move values in and out through `&Cell<T>` (`get` needs `T: Copy`; `replace` and `take` do not) | Single-thread interior mutation without references to the contents |
 | `RefCell<T>` | Runtime-checked borrowing | Single-thread shared ownership with dynamic borrow rules |
 | `Mutex<T>` / `RwLock<T>` | Synchronized shared access | Mutable data shared between threads |
 | `Cow<'a, T>` | Borrow until mutation requires ownership | Avoid copies on read-mostly paths |
@@ -474,7 +478,8 @@ into a state machine that stores data live across `.await` points.
 
 The standard library defines `Future` but does not provide a general
 async I/O runtime. Applications commonly select an ecosystem runtime
-(such as Tokio or async-std) for task scheduling, timers, networking and
+(most often Tokio, or smaller ones such as smol or the embedded-focused
+Embassy; async-std is discontinued) for task scheduling, timers, networking and
 drivers. Async is concurrency, not automatic parallelism: CPU-heavy work
 still occupies the thread polling it unless explicitly moved to a
 blocking pool or worker thread.
@@ -572,7 +577,8 @@ Measure release builds, not intuition:
 ```bash
 cargo test
 cargo test --release
-cargo bench
+cargo bench          # runs bench targets; the built-in #[bench] needs nightly,
+                     # so stable projects usually use Criterion or Divan
 cargo build --release
 ```
 
@@ -587,8 +593,9 @@ overhead.
 ## 17. Tests, docs, linting and supply-chain checks
 
 Rust supports unit tests in source modules, integration tests under
-`tests/`, documentation tests in Markdown comments, and compile-fail
-tests through external tools. `cargo test` runs them; `cargo fmt --check`
+`tests/`, and documentation tests in doc comments, which also support
+`compile_fail` blocks. Tools such as `trybuild` check exact compiler
+error messages. `cargo test` runs them; `cargo fmt --check`
 checks formatting; `cargo clippy --all-targets --all-features` catches
 common mistakes. `cargo audit` or equivalent tooling can check known
 dependency advisories, but the policy and database are external to Cargo.

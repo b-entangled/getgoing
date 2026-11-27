@@ -112,7 +112,7 @@ limits as controller constraints, not just negative reward terms.
 Represent success, physical failure, and time-limit truncation separately.
 A timeout ends data collection but is not necessarily a terminal physical
 state; value targets should bootstrap through truncation where appropriate.
-This distinction is covered in the [DQN section](README.md#4-deep-q-networks-dqn-in-depth-with-pytorch).
+This distinction is covered in the [DQN section](README.md#4-deep-q-networks-dqn-in-depth-with-pytorch-).
 
 ## 3. Choose an algorithm that matches the robot and data budget
 
@@ -148,10 +148,10 @@ Practical starting points:
   parameters at a higher level.
 
 The detailed derivations and implementation patterns are in the main
-[algorithm guide](README.md): [DQN](README.md#4-deep-q-networks-dqn-in-depth-with-pytorch),
+[algorithm guide](README.md): [DQN](README.md#4-deep-q-networks-dqn-in-depth-with-pytorch-),
 [REINFORCE](README.md#5-policy-gradients-reinforce),
-[PPO](README.md#6-actor-critic-and-ppo),
-[SAC and TD3](README.md#7-continuous-control-ddpg-td3-sac),
+[PPO](README.md#6-actorcritic-and-ppo),
+[SAC and TD3](README.md#7-continuous-control-ddpg--td3--sac),
 [algorithm selection](README.md#13-choosing-an-algorithm), and
 [imitation learning](README.md#17-learning-from-experts-and-people-behaviour-cloning-dagger-gail-dpo-grpo).
 

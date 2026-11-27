@@ -1,4 +1,4 @@
-// Package raft implements single-decree Raft: how a replicated log
+// Package raft implements the core of Raft: how a replicated log
 // agrees on an ordered sequence of commands without any node
 // trusting any other node — how state machines stay identical across
 // machines that crash, partition, and come back with stale memories.

@@ -163,6 +163,12 @@ the callback returns, so recovery is explicit rather than silent.
 | `TestReplayStopsOnCallbackError` | the caller controls when replay aborts |
 | `TestAppendAfterRecoveryContinuesAfterThePrefix` | the log stays usable post-recovery |
 | `TestAppendRejectsOversizedRecords` | over-size writes fail instead of corrupting framing |
+| `TestAppendAfterAbortedReplayKeepsEveryRecord` | stopping a replay early cannot move the write position |
+
+**Durability limit.** `Append` survives a process crash once it returns;
+surviving power loss needs `Sync` before acknowledging. Why, and what
+else a real log needs, is covered in
+[durability and crash consistency](../concepts/DURABILITY.md).
 
 ## Pub/sub broker — [`pubsub/`](pubsub)
 

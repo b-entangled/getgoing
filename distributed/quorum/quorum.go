@@ -13,7 +13,8 @@
 //
 //   - If every read set and every write set are guaranteed to
 //     intersect (R + W > N), a read *must* observe the latest write:
-//     the intersection replica has it. This is proved by enumeration,
+//     the intersection replica has it (for completed, non-concurrent
+//     writes on a fixed replica set). This is proved by enumeration,
 //     not assertion — every admissible pair of sets is checked.
 //   - If R + W ≤ N, a disjoint read/write pair exists, and the read
 //     returns stale data. That is not a bug in this implementation;

@@ -20,17 +20,22 @@ later systems examples.
 
 1. [Go basics](concepts/BASICS.md) — syntax, values, functions, data
    structures, packages, errors and concurrency.
-2. [Rust](rust/README.md) — ownership, borrowing, traits, async,
+2. [Data representation](concepts/DATA_REPRESENTATION.md) — integers,
+   floating point, byte order, serialization, text and time.
+3. [Algorithms and capacity estimation](concepts/ALGORITHMS.md) —
+   complexity, core structures, queueing, tail latency and back-of-envelope
+   sizing.
+4. [Rust](rust/README.md) — ownership, borrowing, traits, async,
    concurrency, unsafe and compiler/runtime tradeoffs.
-3. [Focused Go concepts](concepts/README.md) — interfaces, errors,
+5. [Focused Go concepts](concepts/README.md) — interfaces, errors,
    generics, synchronization and tests.
-4. [Go construction idioms](idioms/README.md) — functional options and
+6. [Go construction idioms](idioms/README.md) — functional options and
    configuration design.
-5. [Go pitfalls](mistakes/README.md) — common mistakes and their fixes.
-6. [Creational patterns](creational/README.md) — object construction.
-7. [Structural patterns](structural/README.md) — composition and
+7. [Go pitfalls](mistakes/README.md) — common mistakes and their fixes.
+8. [Creational patterns](creational/README.md) — object construction.
+9. [Structural patterns](structural/README.md) — composition and
    boundaries.
-8. [Behavioral patterns](behavioral/README.md) — collaboration and
+10. [Behavioral patterns](behavioral/README.md) — collaboration and
    control flow.
 
 ## 2. Runtime and execution
@@ -70,15 +75,19 @@ that larger architectures have to work within.
    performance.
 2. [Web services](webservices/README.md) — HTTP, TLS, gRPC, identity and
    service security.
-3. [Database internals](database/README.md) — storage engines, buffers,
+3. [Durability and crash consistency](concepts/DURABILITY.md) — what a
+   successful write promises, safe file replacement, logs and `fsync`.
+4. [Database internals](database/README.md) — storage engines, buffers,
    indexes and durability.
-4. [GPU internals](gpu/README.md) — execution, memory hierarchy,
+5. [Transactions and isolation](concepts/TRANSACTIONS.md) — each anomaly
+   as a timeline, how to prevent it and how to retry.
+6. [GPU internals](gpu/README.md) — execution, memory hierarchy,
    interconnects and kernels.
-5. [Single-node system-design building blocks](sdesign/README.md) — queues,
+7. [Single-node system-design building blocks](sdesign/README.md) — queues,
    caches, rate limits, metrics and pools.
-6. [Design patterns decision record](adr/0001-golang-design-patterns.md)
+8. [Design patterns decision record](adr/0001-golang-design-patterns.md)
    — why this repository adopts or changes the classic patterns.
-7. [Location data](application/GEOLOCATION.md) — sensor collection,
+9. [Location data](application/GEOLOCATION.md) — sensor collection,
    geospatial storage, nearby search, geofences and analytics.
 
 ## 4. Composed and distributed systems
@@ -94,23 +103,25 @@ it.
    subsystems.
 4. [Database designs](database/DESIGNS.md) — compose storage and memory
    mechanisms.
-5. [Distributed systems](distributed/README.md) — consistency, clocks,
+5. [Distributed systems fundamentals](distributed/FUNDAMENTALS.md) —
+   failure models, time, consistency, CAP, consensus and fencing.
+6. [Distributed systems](distributed/README.md) — consistency, clocks,
    elections, replication and coordination.
-6. [Distributed-system designs](distributed/DESIGNS.md) — compose those
+7. [Distributed-system designs](distributed/DESIGNS.md) — compose those
    mechanisms into services.
-7. [Application scaling problems](application/README.md) — usernames,
+8. [Application scaling problems](application/README.md) — usernames,
    feeds, comments, search, caching, queues and failure handling.
-8. [Application design walkthroughs](application/DESIGNS.md) — compose the
+9. [Application design walkthroughs](application/DESIGNS.md) — compose the
    database, outbox, search and feed paths into complete product features.
-9. [Application location data](application/GEOLOCATION.md) — collect,
+10. [Application location data](application/GEOLOCATION.md) — collect,
    store, query and analyse time-stamped location observations.
-10. [Redis queues and Streams](application/REDIS_STREAMS.md) — worker groups,
+11. [Redis queues and Streams](application/REDIS_STREAMS.md) — worker groups,
    pending recovery, idempotency, retention and durability trade-offs.
-11. [Image storage and video streaming](application/MEDIA.md) — object
+12. [Image storage and video streaming](application/MEDIA.md) — object
    storage, image processing, adaptive video delivery and realtime media.
-12. [Scaling patterns by application workload](application/SCALE_PATTERNS.md)
+13. [Scaling patterns by application workload](application/SCALE_PATTERNS.md)
     — social, commerce, chat, SaaS, location, media and analytics workloads.
-13. [Microservices concepts and trade-offs](application/MICROSERVICES.md) —
+14. [Microservices concepts and trade-offs](application/MICROSERVICES.md) —
     boundaries, communication, transactions, resilience and operations.
 
 ## 5. Machine learning and model-serving systems

@@ -127,7 +127,7 @@ from your current policy; off-policy, from older data.
 | State | s in S | everything the decision depends on (Markov: no history needed) |
 | Action | a in A | a choice from the action space, discrete or continuous |
 | Reward | r_t | scalar signal emitted by the environment at step t |
-| Policy | `π(a|s)` | distribution over actions given a state; deterministic if it returns one action |
+| Policy | `π(a\|s)` | distribution over actions given a state; deterministic if it returns one action |
 | Return | G_t | discounted sum of future rewards from t onward |
 | Value | V_π(s) | expected return from s following π |
 | Action value | Q_π(s, a) | expected return from s, taking a, then following π |
@@ -336,9 +336,10 @@ q = QNetwork(obs_dim, act_dim).to(device)
 tgt = QNetwork(obs_dim, act_dim).to(device)
 tgt.load_state_dict(q.state_dict())             # frozen copy, no grads
 opt = torch.optim.Adam(q.parameters(), lr=1e-3)
-buf, eps = ReplayBuffer(), 1.0
+buf = ReplayBuffer()
 obs, _ = env.reset(seed=0)
 for step in range(50_000):
+    eps = max(0.05, 1.0 - 0.95 * step / 10_000)  # 1.0 → 0.05 over 10k steps
     if random.random() < eps:
         act = env.action_space.sample()
     else:
@@ -350,7 +351,6 @@ for step in range(50_000):
     obs = obs2
     if term or trunc:                           # fall OR time limit
         obs, _ = env.reset()
-        eps = max(0.05, eps - 1e-3)             # 1.0 → 0.05 by step 950
     if len(buf) >= 1000: train_step(q, tgt, buf, opt, device)
     if step % SYNC_C == 0: tgt.load_state_dict(q.state_dict())
 ```
@@ -366,8 +366,9 @@ sync:      every C steps → load_state_dict → target net → stable y
 dozens of times and no separate behaviour policy is needed. No policy
 gradient means no variance problem and no log-probability bookkeeping.
 The three fixes generalise: replay and target networks appear in nearly
-every later algorithm, and CartPole reaches 500 reward within a few
-thousand episodes on a laptop CPU.
+every later algorithm, and CartPole is small enough to experiment with on
+a laptop CPU. Results vary a lot between seeds, and this short script
+does not guarantee reaching the 500-reward maximum.
 
 **Disadvantages.** Q-learning's max is optimistic under approximation
 and the bias compounds — the reason Double DQN exists. The naive form is
@@ -700,9 +701,9 @@ wrong is a shape error that still runs:
 
 | Head | Output shape | Loss | Feeds |
 |---|---|---|---|
-| Q | one value per action, `|A|` | Huber against y | argmax over actions |
+| Q | one value per action, `\|A\|` | Huber against y | argmax over actions |
 | V | single scalar, 1 | Huber against r + γV(s′) | advantage estimates |
-| π | logits, `|A|` (or mean + std) | −log π · A | sampling, entropy |
+| π | logits, `\|A\|` (or mean + std) | −log π · A | sampling, entropy |
 
 The details that decide whether any of this trains are small and
 specific. Convert numpy transitions to tensors once per step with an

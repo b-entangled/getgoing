@@ -136,7 +136,7 @@ length and capacity, not the elements. Rust's `Vec<T>` similarly owns a
 dynamic buffer conceptually described by pointer, length and capacity;
 its exact private field layout is not a stable representation contract.
 For Go's actual slice/string headers, see the
-[measured layout guide](README.md#slices-slice).
+[measured layout guide](README.md#slices--slice).
 
 ## 4. What an allocator does
 

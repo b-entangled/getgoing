@@ -429,7 +429,7 @@ segment size, window scale and SACK support in the process.
 ```
 open:    SYN seq 100 → SYN-ACK seq 500 ack 101 → ACK ack 501 (one RTT)
 data:    segment seq 501 len 1460 → cumulative ACK → SACK blocks for the gaps
-loss:    3 duplicate ACKs → fast retransmit without waiting → recovery, cwnd halved
+loss:    3 duplicate ACKs → fast retransmit without waiting → recovery, cwnd cut
 timeout: RTO starts at 1 s → doubles per retry → Karn forbids sampling retransmits
 ```
 
@@ -445,7 +445,8 @@ is the classic mistake — one is flow control, the other is fairness.
 
 Congestion control starts by doubling the window every round trip (slow
 start), switches to adding one segment per round trip once past the
-threshold, and backs off on loss. CUBIC, Linux's default for many years,
+threshold, and backs off on loss (classic Reno halves the window; Linux's
+CUBIC cuts it to about 70%). CUBIC, Linux's default for many years,
 grows the window as a cubic function of time since the last loss rather
 than of acknowledgement count; BBR instead models bottleneck bandwidth
 and minimum round-trip time and ignores loss as a signal altogether.
@@ -454,10 +455,12 @@ delayed ACK interacts badly with Nagle's small-packet coalescing — Go
 sets `TCP_NODELAY` for you, which is why request headers go out in one
 write.
 
-**Where it breaks.** After our final ACK a connection lingers in
-TIME_WAIT for 60 seconds so late duplicates cannot impersonate a new
-session, and a client that opens and closes thousands of connections per
-minute exhausts the roughly 28,000 ephemeral ports of a machine. SYN
+**Where it breaks.** The side that closes first, after sending its final
+ACK, lingers in TIME_WAIT (60 seconds on Linux) so late duplicates cannot
+impersonate a new session. A client that rapidly opens and closes
+connections to **one destination address and port** can exhaust its
+roughly 28,000 default ephemeral ports for that destination; reuse
+connections rather than tuning TIME_WAIT away. SYN
 flooding fills the half-open queue; SYN cookies answer the final ACK
 with state encoded in the sequence number so no memory is held, at the
 cost of TCP options. A zero window means the peer is stalled, not dead,
@@ -537,7 +540,8 @@ the party holding the key really is the named host.
 **How.** TLS 1.3 (RFC 8446) cut the handshake to one round trip: the
 client offers a key share, the server answers with its own and finishes,
 and both sides derive independent keys from an ephemeral Diffie-Hellman
-exchange (X25519 by default) using HKDF. Because the shared secret is
+exchange (classically X25519; Go 1.24 and later offer the hybrid post-quantum
+X25519MLKEM768 by default) using HKDF. Because the shared secret is
 fresh per session and never sent, capturing today's traffic and stealing
 tomorrow's private key decrypts nothing — that is forward secrecy, and
 it is why the RSA key-exchange suites are gone. Only AEAD ciphers
@@ -558,9 +562,10 @@ the zone name which CAs are allowed to issue for it. OCSP stapling lets
 the server include a fresh proof that its certificate is not revoked, so
 the client skips both a round trip to the CA and the privacy leak it
 would cause. Honest gap: OCSP responses go stale and CRLs are enormous,
-so real revocation is approximate and browsers answer it with
-short-lived certificates renewed every few days rather than with a live
-check.
+so real revocation is approximate. The ecosystem is moving toward
+shorter certificate lifetimes and browser-distributed revocation lists,
+and some CAs, Let's Encrypt among them, have retired OCSP. Automate
+renewal, because maximum lifetimes keep shrinking.
 
 **Where it breaks.** Name mismatch (SNI and hostname not in the SAN) and
 expired certificates are the two common ones, and clock skew on either

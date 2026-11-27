@@ -28,7 +28,9 @@
 // The invariant the tests hammer: after every election, every live
 // node reports the same leader and the same term. Split-brain — two
 // nodes believing they lead — cannot be produced by this algorithm
-// under a single orchestrating election at a time.
+// under a single orchestrating election at a time. That relies on the
+// one shared liveness oracle: there is no majority rule, so partitioned
+// real nodes could each elect a leader.
 package election
 
 import (

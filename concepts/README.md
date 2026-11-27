@@ -14,6 +14,12 @@ implementation changes such as reflection, the GC and allocation live in
 Every package passes `go test -race ./concepts/...`; each entry below links
 the tests that pin down the behaviour that surprises people.
 
+Background guides in this folder:
+[data representation](DATA_REPRESENTATION.md),
+[algorithms and capacity estimation](ALGORITHMS.md),
+[durability and crash consistency](DURABILITY.md) and
+[transactions and isolation](TRANSACTIONS.md).
+
 ---
 
 ## Closures — [`closures/`](closures)

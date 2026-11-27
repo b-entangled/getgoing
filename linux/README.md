@@ -514,12 +514,15 @@ runnable task is frozen for the remaining 50 ms, so a service sized for
 "50% CPU" shows p99 spikes at the period boundary with no queue and no
 error. A rogue `SCHED_FIFO` thread spinning at priority 99 freezes the
 machine. Pinning every worker to one core while eleven idle. Nice-ing the
-wrong process — the value applies to the process and is inherited, not to
-the hot path you meant. Short sleeps rounding up under timer slack.
+wrong thing — on Linux the nice value is per thread and inherited by
+threads created afterwards, so renicing one PID may miss the threads that
+matter. Short sleeps rounding up under timer slack.
 
 **In Go.** The kernel schedules OS threads; the runtime schedules
-goroutines *onto* them, so one schedulable unit exists per `GOMAXPROCS`,
-not per goroutine; `LockOSThread` pins one that must stay put. Since
+goroutines *onto* them. At most `GOMAXPROCS` threads run Go code at once,
+though the process can have more threads (blocked in syscalls or cgo, or
+doing runtime work). `LockOSThread` ties a goroutine to one thread; it
+does not pin that thread to a CPU. Since
 Go 1.25 the default is cgroup-aware, read from `cpu.max` at start-up.
 See [`../internals/README.md`](../internals/README.md).
 

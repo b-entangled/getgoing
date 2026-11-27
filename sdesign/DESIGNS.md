@@ -1,6 +1,6 @@
 # System designs (composed from `sdesign/`)
 
-Four end-to-end sketches that assemble the eight building blocks into
+Four end-to-end sketches that assemble the nine building blocks into
 systems you can point at in an interview or a design review. Each one
 names which package owns which decision — the point of the split into
 small packages is that the *decisions* compose even when the glue code
@@ -20,8 +20,7 @@ measure all of it — with tests that run in milliseconds.
 
 ```
 request → ratelimit.Bucket   (per-tenant admission)
-        → queue.Queue        (bounded wait: shed or slow down, never grow)
-        → pool.Pool          (bounded upstream connections)
+        → pool.Pool          (bounded upstream connections; the wait is the queue)
         → handler
         → metrics.Registry   (count + latency histogram)
 ```
@@ -31,56 +30,61 @@ request → ratelimit.Bucket   (per-tenant admission)
 - *Admission policy*: `ratelimit` — token bucket gives each tenant a
   burst plus a steady rate; the refill uses the injected `clock.Clock`,
   so "refill over 3 seconds" is an `Advance`, not a sleep.
-- *Overload behaviour*: `queue` — the bounded queue turns "producer
-  faster than consumer" into a **wait** (with the caller's context, so
-  timeouts still work) instead of an ever-growing slice. The queue's
-  capacity *is* the gateway's latency/memory trade-off knob.
-- *Upstream protection*: `pool` — `maxOpen` caps connections per
-  upstream; exhaustion blocks the queue's consumer instead of opening
-  connection 10,001.
-- *Observability*: `metrics` — `requests_total{tenant}`, a gauge for
-  queue depth, a latency histogram. Counter is atomic: the hot path
-  takes no lock.
+- *Overload behaviour*: `pool` plus a deadline. A synchronous request
+  already has a goroutine waiting for its answer, so the wait for a pool
+  slot is the queue, and a short deadline on `Get` bounds it. Waiting
+  goroutines still cost memory, so a real gateway also caps in-flight
+  requests and sheds the excess. A `queue.Queue` belongs where the
+  producer does *not* wait for the result (design 3).
+- *Upstream protection*: `pool` — `MaxOpen` caps connections per
+  upstream; exhaustion blocks the caller instead of opening one more
+  connection.
+- *Observability*: `metrics` — request counts and a latency histogram.
+  The registry has no label support, so a dimension is part of the metric
+  name; keep the set bounded. Counter updates are atomic, but looking a
+  metric up by name is not free: resolve once and keep the pointer.
 
 **Sketch.**
 
 ```go
-clk := clock.NewManual(time.Now())
-limiter := ratelimit.NewBucket(clk, 100 /* req/s */, 50 /* burst */)
-q := queue.New[*http.Request](100)
-conns := pool.New(pool.Config[*Upstream]{MaxOpen: 32, MaxIdle: 8, Factory: dialUpstream})
-reg := metrics.NewRegistry()
+var (
+    conns = pool.New(pool.Config[*Upstream]{MaxOpen: 32, MaxIdle: 8, Factory: dialUpstream})
+    reg   = metrics.NewRegistry()
+    total = reg.Counter("requests_total")
+    lat   = reg.Histogram("latency_seconds", []float64{.005, .01, .025, .05, .1})
+)
 
+// limiters (glue, with a lock and a size bound) returns one bucket per
+// tenant: ratelimit.NewBucket(clock.Real{}, 100 /* req/s */, 50 /* burst */).
 func handle(tenant string, r *http.Request) error {
-    if !limiter.Allow() {
+    if !limiters.For(tenant).Allow() {
         return errRateLimited // 429 — before any work
     }
-    ctx := r.Context()
-    if err := q.Put(ctx, r); err != nil { // blocks; honours client timeouts
-        return err
-    }
-    up, err := conns.Get(ctx) // blocks at 32 instead of opening #33
+    wait, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+    defer cancel()
+    up, err := conns.Get(wait) // blocks at 32 instead of opening #33
     if err != nil {
-        return err
+        return errOverloaded // 503: shed rather than wait without limit
     }
     defer conns.Put(up)
+
     start := time.Now()
-    err = up.Do(ctx, r)
-    reg.Counter("requests_total").Inc() // name-keyed: dimensions = names
-    reg.Histogram("latency_seconds", []float64{.005, .01, .025, .05, .1}).
-        Observe(time.Since(start).Seconds())
+    err = up.Do(r.Context(), r)
+    total.Inc()
+    lat.Observe(time.Since(start).Seconds())
     return err
 }
 ```
 
-**Failure story.** Traffic spike → bucket denies first (cheap, 429);
-bucket admits but consumer lags → queue blocks (bounded memory, client
-sees latency); upstream flaps → pool factory failure releases its slot
-(`TestFactoryFailureDoesNotWedgeThePool`) rather than wedging every
-waiting producer; shutdown → `Close` drains buffered work first
-(`TestCloseDrainsBufferedItemsFirst`).
+**Failure story.** Traffic spike → the bucket denies first (cheap, 429);
+admitted requests that cannot get a connection in time fail fast with
+503; a failed dial releases its slot
+(`TestFactoryFailureDoesNotWedgeThePool`) rather than shrinking the
+pool for good. `Pool` has no “discard this one” method, so a broken
+connection that is returned goes back into rotation — a gap a production
+pool must close.
 
-**How you'd test it.** Manual clock for refill, `-race` concurrency for
+**How you'd test it.** Inject `clock.NewManual` for refill and use `-race` concurrency for
 the bound (`TestNeverExceedsMaxOpenUnderContention`,
 `TestConcurrentProducersConsumersLoseNothing`) — no `time.Sleep`
 anywhere.
@@ -99,7 +103,7 @@ goes stale — without the publisher waiting on slow subscribers.
 Get:  lru.Cache.Get     → miss → load from origin → Put
 TTL:  lru TTL over clock.Manual   (expiry tested by Advance)
 Stamp: metrics counters           (hits / misses / evictions)
-Invalidate: pubsub.Broker (DropOldest, live state) → other nodes' lru.Delete
+Invalidate: pubsub.Broker (per-node buffer) → lru.Delete, TTL as backstop
 ```
 
 **Where each decision lives.**
@@ -108,12 +112,15 @@ Invalidate: pubsub.Broker (DropOldest, live state) → other nodes' lru.Delete
   the injected clock so `TestTTLExpiresEntriesWhenTimeAdvances` is the
   expiry spec. `Get` refreshes recency: an item that keeps being read
   never ages out.
-- *How invalidation spreads*: `pubsub` — publishers never block; a node
-  that stopped consuming its invalidation stream gets `DropOldest`
-  (keep the newest window = latest invalidations win — right choice
-  because an invalidation is a fact about *now*, dropping an old one is
-  harmless). `TestDropOldestKeepsTheNewestWindow` is exactly that
-  policy decision, executable.
+- *How invalidation spreads*: `pubsub` — publishers never block. The
+  cost is that a full subscriber buffer **loses messages under either
+  policy**, and a lost invalidation is not harmless: if the dropped
+  message names a different key from the survivors, that key stays stale.
+  The TTL is therefore the real staleness bound. `Broker` does not tell a
+  subscriber that it missed something; a design that needs that adds
+  sequence numbers and flushes on a gap, or uses a replayable log.
+  `pubsub` is also in-process: reaching other processes needs a network
+  transport with the same questions.
 - *What to report*: `metrics` — hit ratio is the cache's health number.
 
 **Sketch.**
@@ -147,8 +154,17 @@ func get(key string) (*Blob, error) {
 }
 ```
 
+**The fill race.** A `get` that misses can load the old value, pause
+while a write and its invalidation happen, then `Put` the old value
+*after* the `Delete`. It stays until the TTL expires. Fixes include
+versioned entries (reject a fill older than the last invalidation) and
+per-key leases. The sketch does neither. It also does not collapse
+concurrent misses, so an expired hot key can send every caller to the
+origin at once (a cache stampede); single-flight loading is the usual
+remedy.
+
 **Failure story.** Slow subscriber → publisher unaffected (non-blocking
-send); expired keys never served (clock-driven TTL, no background
+send) but that node may serve stale data until the TTL; expired keys never served (clock-driven TTL, no background
 sweeper needed until `Purge`); a hot key at capacity survives because
 reads refresh recency (`TestGetRefreshesRecency`).
 
@@ -162,7 +178,7 @@ accepted work, bound in-flight work, and retry safely.
 **Composition.**
 
 ```
-accept:  wal.Append (fsync record)     → ack to producer ONLY after append
+accept:  wal.Append + wal.Sync         → ack to producer ONLY after Sync
 ready:   queue.Queue (bounded RAM)     → worker demand backpressure
 work:    pool.Pool (bounded workers/conns)
 observe: metrics (accepted / failed / latency)
@@ -171,49 +187,81 @@ recovery: wal.Open at boot → re-feed every replayed job
 
 **Where each decision lives.**
 
-- *Durability*: `wal` — the record is on disk (length + CRC framed)
-  before the producer is told yes; a crash mid-append loses only the
-  torn tail (`TestOpenRecoversTornTailWithoutLosingDurableRecords`),
-  and recovery truncates to the last intact record and keeps going
-  (`TestAppendAfterRecoveryContinuesAfterThePrefix`). Boot sequence =
-  `Open` → `Replay` → push every record into the ready queue.
+- *Durability*: `wal` — `Append` only hands the record to the OS, which
+  survives a process crash but not power loss. `Sync` makes it durable,
+  so the ack comes after `Sync`. One `fsync` per job is slow; group
+  commit batches many appends under one `Sync`. A newly created log file
+  also needs its directory synced, which this package does not do. A torn
+  final record is discarded on recovery
+  (`TestOpenRecoversTornTailWithoutLosingDurableRecords`,
+  `TestAppendAfterRecoveryContinuesAfterThePrefix`).
 - *Load shape*: `queue` — jobs that fit in RAM wait; beyond the bound
   `Put` blocks the producer (or fails on its context), which is the
   admission control for the *job* stream.
-- *Work bound*: `pool` — N concurrent workers; exhaustion waits for a
-  slot, never spawns an unbounded goroutine set.
-- *Replay safety*: jobs are at-least-once on recovery — the consumer's
+- *Work bound*: a fixed set of N consumer goroutines calling `Get`
+  (see [`concurrency/workerpool`](../concurrency/workerpool)).
+  `pool.Pool` bounds the *resources* workers borrow; it does not run them.
+- *Replay safety*: this sketch never records completion, so recovery
+  re-runs **every** job in the log. A real queue logs completions (or
+  checkpoints an offset) and compacts. Even then jobs are at-least-once — the consumer's
   side (in production) would pair this with the `distributed/idempotency`
   package's key-based dedup; see [`distributed/DESIGNS.md`](../distributed/DESIGNS.md).
 
 **Sketch.**
 
 ```go
-log, err := wal.Open("jobs.wal") // recovers a torn tail on open
-if err != nil { return err }
-
-ready := queue.New[Job](256)
-workers := pool.New(pool.Config[Worker]{MaxOpen: 16, MaxIdle: 16, Factory: newWorker})
-
-// Recovery: everything durable comes back into the ready queue.
-if err := log.Replay(func(payload []byte) error {
-    return ready.Put(context.Background(), decode(payload))
-}); err != nil {
+jobLog, err := wal.Open("jobs.wal") // recovers a torn tail on open
+if err != nil {
     return err
 }
 
-func accept(ctx context.Context, j Job) error {
-    if err := log.Append(marshal(j)); err != nil { // durable first
-        return err // producer never told "yes" for a lost job
+ready := queue.New[Job](256)
+for range 16 { // start consumers first, or replay blocks at job 257
+    go func() {
+        for {
+            j, err := ready.Get(ctx)
+            if err != nil {
+                return // closed and drained, or cancelled
+            }
+            process(ctx, j) // must be idempotent
+        }
+    }()
+}
+
+// Replay holds the log's lock while the callback runs, so collect
+// first and enqueue afterwards.
+var pending []Job
+if err := jobLog.Replay(func(payload []byte) error {
+    pending = append(pending, decode(payload))
+    return nil
+}); err != nil {
+    return err
+}
+for _, j := range pending {
+    if err := ready.Put(ctx, j); err != nil {
+        return err
     }
-    return ready.Put(ctx, j) // may block: bounded RAM is the point
+}
+
+accept := func(ctx context.Context, j Job) error {
+    if err := jobLog.Append(marshal(j)); err != nil {
+        return err
+    }
+    if err := jobLog.Sync(); err != nil {
+        return err // never ack a job that may not be durable
+    }
+    // The job is durable now. If Put fails, the caller sees an error
+    // but replay will still run it: the outcome is unknown, so
+    // producers retry with the same job ID and consumers deduplicate.
+    return ready.Put(ctx, j)
 }
 ```
 
-**Failure story.** Crash between `Append` and `Put` → replay closes the
-gap; crash mid-`Append` → torn tail truncated, prefix intact, previous
-acks stand; worker dies → `pool` slot frees, job stays queued; the whole
-suite runs with `-race` and the WAL tests use real files under `t.TempDir()`.
+**Failure story.** Crash between `Sync` and `Put` → replay closes the
+gap; crash mid-`Append` → torn tail discarded, synced records stand;
+crash after `process` → the job runs again, which is why `process` must
+be idempotent. After a failed `fsync`, do not simply retry it: the OS
+may already have dropped the dirty pages. Stop and recover from disk.
 
 ---
 
@@ -229,7 +277,7 @@ unbounded buffering).
 ```
 ingress → queue.Queue        (single dispatcher: bounded ingress)
         → pubsub.Broker      (per-subscriber policy: DropOldest / DropNewest)
-        → metrics            (fan-out count, drop count, lag gauge)
+        → metrics            (published and delivered counts)
 ```
 
 **Where each decision lives.**
@@ -239,27 +287,34 @@ ingress → queue.Queue        (single dispatcher: bounded ingress)
 - *Policy per subscriber*: `pubsub` — the hard part of the design, made
   explicit at `Subscribe` time. Live dashboards pick `DropOldest`
   (always the latest state, `TestDropOldestKeepsTheNewestWindow`);
-  audit-style consumers pick `DropNewest` (never skip ahead in what
-  they already had, `TestDropNewestKeepsWhatAlreadyArrived`). One size
-  does not fit both — that's the package's core claim.
-- *Visibility*: `metrics` — a `drops_total{subscriber}` counter per
-  policy makes the trade-off observable instead of silent.
+  consumers that care about the earliest events pick `DropNewest` (the
+  backlog is kept and later events are lost, `TestDropNewestKeepsWhatAlreadyArrived`). One size
+  does not fit both — that's the package's core claim. Neither policy is
+  lossless: a real audit trail needs a durable log with consumer offsets,
+  not an in-memory broker.
+- *Visibility*: `Publish` returns how many subscribers accepted the
+  value. That is only a partial signal: `DropOldest` evictions are
+  invisible, so per-subscriber drop counters would need support inside
+  `pubsub`.
 
 **Sketch.**
 
 ```go
-type Subscriber struct{ C chan Event; policy pubsub.Overflow }
-
-func fanout(dispatcher *queue.Queue[Event]) {
-    b := pubsub.New[Event]()
-    for ev := range drain(dispatcher) { // one bounded ingress stream
+func fanout(ctx context.Context, ingress *queue.Queue[Event], b *pubsub.Broker[Event]) {
+    defer b.Close()
+    for {
+        ev, err := ingress.Get(ctx) // one bounded ingress stream
+        if err != nil {
+            return
+        }
         b.Publish(ev) // never blocks: slow consumers drop by policy
         reg.Counter("events_published").Inc()
     }
 }
 
+b := pubsub.New[Event]()
 dash, cancelDash := b.Subscribe(32, pubsub.DropOldest) // latest-value UI
-audit, cancelAudit := b.Subscribe(1024, pubsub.DropNewest) // gapless-if-possible
+audit, cancelAudit := b.Subscribe(1024, pubsub.DropNewest) // keeps the earliest backlog
 defer cancelDash()
 defer cancelAudit()
 ```

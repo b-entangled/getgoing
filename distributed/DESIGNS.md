@@ -37,8 +37,9 @@ retries: idempotency          one attempt per key, N callers
 - *Membership*: `gossip` — suspicion (3 misses) then death (6), with
   incarnation refutation so a node wrongly declared dead can return
   (`TestRevivedNodeRefutesAndReturnsToAlive`). The store's ring
-  membership is driven by `Alive`/`Dead` transitions, never by a
-  single observer's timeout.
+  membership should change through an agreed update. A gossip view is
+  one observer's opinion, and nodes holding different rings disagree
+  about who owns a key.
 - *Consistency*: `quorum` — the client picks R and W; the package's
   enumeration *proves* the intersection claim instead of asserting it.
   Choosing R + W ≤ N is a documented availability trade (stale reads
@@ -47,39 +48,50 @@ retries: idempotency          one attempt per key, N callers
   on the same execution (`TestConcurrentCallersShareOneExecution`):
   at-least-once RPC in, effectively-once apply.
 
-**Sketch.**
+**Sketch.** `Ring` returns one owner per key, so replica placement
+(`replicasFor`: walk clockwise to N *distinct* nodes) and the network
+reads and writes are glue you would add. `quorum.Store` is an in-process
+model that demonstrates the intersection rule, not a client.
 
 ```go
-ring := hashring.New(nodeIDs, 150)
-net := gossip.NewNetwork(nodeIDs...)
-reg := quorum.New(5) // N
+ring := hashring.New(150) // virtual nodes per physical node
+for _, name := range nodeNames {
+    ring.Add(name)
+}
+dedup := idempotency.New[Version](10*time.Minute, clock.Real{})
 
-// On gossip transitions, recompute membership:
-for _, id := range net.LiveIDs() {
-    if net.View(id, id).State == gossip.Dead {
-        ring.Remove(id) // only its keys move (hashring test)
+func get(ctx context.Context, key string) (Value, error) {
+    vals, err := readAtLeast(ctx, replicasFor(ring, key, N), R)
+    if err != nil {
+        return Value{}, err // fewer than R replicas answered
     }
+    return newest(vals), nil // highest version wins
 }
 
-func get(ctx context.Context, key string, r int) (Value, error) {
-    nodes := ring.GetN(key, r)              // read set of size R
-    vals := fanOutRead(ctx, nodes)          // highest version wins
-    return quorum.Latest(vals), nil         // R + W > N ⇒ latest
-}
-
-func put(ctx context.Context, key string, v Value) error {
-    return idempotent.Do(ctx, "put:"+key, func(ctx context.Context) error {
-        nodes := ring.GetN(key, w)          // write set of size W
-        return fanOutWrite(ctx, nodes, v)   // versions assigned by writer
-    }) // retry after timeout reuses the first attempt
+func put(ctx context.Context, requestID, key string, v Value) (Version, error) {
+    return dedup.Do(ctx, "put:"+requestID, func(ctx context.Context) (Version, error) {
+        return writeAtLeast(ctx, replicasFor(ring, key, N), W, key, v)
+    })
 }
 ```
 
-**Failure story.** Node dies → gossip marks it Dead → ring moves only
-its keys; node resurrects → refutation wins → keys rebalance back;
-write ack lost → client retries → idempotency shares one execution;
-R + W ≤ N chosen for availability → a stale read is *possible* and the
-quorum package has already constructed the exact scenario.
+The dedup key is the client's **request ID**, not the data key: keying on
+the data key would swallow every later write to it for the whole TTL.
+
+**Failure story.** Node dies → gossip marks it Dead → once the
+membership change is agreed, `ring.Remove` moves only its keys; write ack
+lost → client retries with the same request ID. A cached success is
+returned as is. After an error the write runs again, even though some
+replicas may already hold the value, so replica writes must be idempotent
+(same version, same bytes). R + W ≤ N → a stale read is possible.
+
+**What R + W > N does not give you.** It is an overlap argument for
+*completed* writes on a fixed replica set. A failed write is not rolled
+back, so later reads may or may not see it. Concurrent writers need a
+conflict rule. During an in-progress write one read can see the new value
+and a later read the old one, unless reads repair before returning.
+Sloppy quorums with hinted handoff, or a changing replica set, can break
+the overlap itself. Use consensus when you need linearizability.
 
 **Honest gaps.** Real stores need hinted handoff/read repair (the
 disjointness test is the motivation), and gossip's oracle here is the
@@ -116,40 +128,49 @@ the canonical reason both folders exist.)
   torn-tail recovery on boot (`TestOpenRecoversTornTailWithoutLosingDurableRecords`).
   In production, each node persists an entry before voting or
   acknowledging it — the WAL frames give you that primitive.
-- *Client retries*: `idempotency` — the transaction id is the key;
-  a retry that lands while the first attempt is still in flight waits
-  for it (`TestConcurrentCallersShareOneExecution`) instead of
-  appending twice. Failures aren't cached, so a rejected txn may be
-  corrected and resubmitted (`TestFailuresAreNotCachedForLaterCallers`).
+- *Client retries*: the replicated state machine applies each
+  transaction ID at most once, whichever leader receives the retry.
 
-**Sketch.**
+**Sketch.** The deduplication that matters lives **inside the replicated
+state machine**, because a new leader has none of the old leader's
+process memory.
 
 ```go
-func submit(txnID string, cmd Command) error {
-    return idempotent.Do(ctx, "txn:"+txnID, func(ctx context.Context) error {
-        idx, err := raftCluster.SubmitFrom(leaderID, marshal(cmd))
-        if err != nil {
-            return err // not-leader: caller re-resolves, same key
-        }
-        if err := nodeWAL.Append(entryFor(idx, cmd)); err != nil {
-            return err // durable before anyone is told "yes"
-        }
-        return awaitCommitted(ctx, idx) // majority in current term
-    })
+// Every replica applies committed entries in log order.
+func (l *Ledger) apply(c Command) Result {
+    if prior, seen := l.results[c.TxnID]; seen {
+        return prior // a duplicate log entry has no second effect
+    }
+    res := l.post(c)         // deterministic: no clocks, no randomness
+    l.results[c.TxnID] = res // snapshotted along with the balances
+    return res
+}
+
+func submit(ctx context.Context, c Command) (Result, error) {
+    // The returned index only says where this leader *placed* the entry;
+    // a new leader may overwrite it. Success means the TxnID was applied.
+    if _, err := cluster.SubmitFrom(leaderID, marshal(c)); err != nil {
+        return Result{}, err // not leader: re-resolve, same TxnID
+    }
+    return ledger.awaitApplied(ctx, c.TxnID) // a timeout means "unknown"
 }
 ```
 
-**Failure story.** Leader dies after majority-replicate but before ack →
-client retries → same key → same execution → no second append; leader
-dies after ack → committed entry survives (`raft` test), WAL replays it
-on recovery; partition heals → stale leader steps down, its uncommitted
-tail truncated (the partition test, line by line).
+An `idempotency.Deduper` in front of `submit` can collapse concurrent
+retries on one server. It is only an optimization: it is lost on restart
+and unknown to other nodes. A production Raft node persists its term,
+vote and log (with `fsync`) *inside* the protocol, before replying to a
+vote or append; writing a WAL after `SubmitFrom` returns is too late.
 
-**Honest gaps.** The sketch appends to the WAL *after* raft accepted —
-production persists **before** voting/acking (fig-8 / durable
-majorities), which the in-process raft model doesn't simulate; and
-membership changes (joint consensus) are out of scope for
-single-decree raft.
+**Failure story.** Leader dies after replicating but before answering →
+the client retries with the same TxnID; the log may hold the command
+twice, and `apply` executes it once. Leader dies after answering → the
+entry was committed, so later leaders have it. Partition heals → the
+stale leader steps down and its uncommitted tail is truncated.
+
+**Honest gaps.** The `raft` package is a teaching model: it replicates a
+multi-entry log in memory, with no persistence, snapshots or membership
+changes.
 
 ---
 
@@ -193,29 +214,38 @@ forensics:    vclock     causal order for the incident timeline
 **Sketch.**
 
 ```go
-func schedulerLoop(c *election.Cluster) {
-    for {
-        if leader, _, ok := c.Agreement(); ok && leader == myID {
-            runTick() // only the agreed leader reaches here
-        }
-        c.Start(myID) // elect / re-elect after failures
-    }
-}
+var runs = idempotency.New[struct{}](24*time.Hour, clock.Real{})
 
-func runTick() {
-    err := idempotent.Do(ctx, "run:"+periodKey, func(ctx context.Context) error {
-        s := saga.New(reserveStep, chargeStep, notifyStep, ledgerStep)
-        return s.Run(ctx) // reverse compensation on failure #saga
+func schedulerTick(ctx context.Context, c *election.Cluster) error {
+    leader, term, ok := c.Agreement()
+    if !ok || leader != myID {
+        return nil // the failure detector, not this loop, starts elections
+    }
+    _, err := runs.Do(ctx, "run:"+periodKey, func(ctx context.Context) (struct{}, error) {
+        s := saga.New(reserveStep(term), chargeStep(term), notifyStep(term))
+        err := s.Run(ctx) // reverse compensation on failure
+        if err != nil {
+            alert(err, s.Trace())
+        }
+        return struct{}{}, err
     })
-    if err != nil { /* alert with s.Trace() as the audit log */ }
+    return err
 }
 ```
 
-**Failure story.** Scheduler dies mid-saga → new leader elected (new
-term) → retried key waits/shares rather than double-runs; step 3 fails →
-steps 2..1 undo in reverse, every error joined; two schedulers overlap
-during handover → `vclock.Compare` reports Concurrent, so the incident
-timeline doesn't lie about ordering.
+Passing the term into each step makes it a **fencing token**: the system
+being written to rejects a term older than the newest it has seen, so a
+paused ex-leader cannot act after its successor.
+
+**Failure story.** Step 3 fails → steps 2 and 1 are compensated in
+reverse, with every error joined. Events from two schedulers that never
+exchanged messages → `vclock.Compare` reports Concurrent, so the incident
+timeline does not invent an order.
+
+**Honest gaps.** Saga progress and the dedup table are both in memory. If
+the scheduler dies mid-saga, the new leader knows neither which steps ran
+nor which compensations are owed. Production needs a durable saga log,
+step-level idempotency keys and recovery code (or a workflow engine).
 
 ---
 
@@ -253,43 +283,45 @@ refute:          gossip    higher incarnation beats any accusation
 **Sketch.**
 
 ```go
-net := gossip.NewNetwork(ids...)
+detector := gossip.NewNetwork(ids...)
 ring := election.New(ids...)
 
-func primary(shard int) (int, error) {
-    if !net.ViewIs(shard /*owner*/, gossip.Dead, 0) {
-        // owner still believed alive — but failover is election's call
-    }
+func primary() (leader, term int, err error) {
     leader, term, ok := ring.Agreement()
-    if !ok {
-        return 0, errNoAgreement // never guess during a transition
+    if !ok || leader == 0 {
+        return 0, 0, errNoAgreement // never guess during a transition
     }
-    return leader, nil
+    return leader, term, nil // callers send term as a fencing token
 }
 
-// gossip transitions drive re-elections:
-func onDead(id int) { ring.Start(anyLivePeer()) } // new term, new leader
+// Called when this node's view, detector.View(myID, id), turns Dead
+// for the current leader.
+func onLeaderDead(oldLeader int) error {
+    ring.Kill(oldLeader)
+    _, err := ring.Start(myID) // new term, new leader
+    return err
+}
 ```
 
-**Failure story.** Owner crashes → gossip: suspect at 3, dead at 6 →
-re-election under a fresh term → exactly one new primary
-(`TestLeaderFailureTriggersUnanimousReElection`); owner was only
-partitioned → it returns with incarnation+1, the refutation outruns the
-stale accusation, no needless failover; during the gap,
-`Agreement()` reports not-unanimous and callers fail fast rather than
-write to two primaries.
+**Failure story.** Owner crashes → gossip: suspect at 3 misses, dead at
+6 → re-election under a fresh term → one new primary in the model
+(`TestLeaderFailureTriggersUnanimousReElection`). A node that returns
+refutes its death with a higher incarnation.
 
-**Honest gaps.** Real deployments separate "observed dead" (gossip) from
-"stepped down" (consensus) with a lease or epoch check in front of the
-write path; this sketch keeps that boundary visible instead of
-collapsing it.
+**Honest gaps.** `Agreement()` reads every node's state from one
+in-process object, which no real node can do, and ring election has no
+majority requirement. In a real network partition each side could elect
+its own leader. Safe failover needs majority-based consensus (or a lease
+from a service that uses it) **plus** fencing at the resource being
+written.
 
 ---
 
 ## Cross-cutting rules these designs share
 
-1. **Observations are suspicions; decisions need quorums.** Gossip and
-   election never conflate "I think it's dead" with "the shard moved".
+1. **Observations are suspicions; safe decisions need quorums.** “I think
+   it's dead” is not “the shard moved”. Of these packages only `raft`
+   takes majority decisions; `election` does not.
 2. **Every identity has an ordering**: raft terms, quorum versions,
    gossip incarnations, election terms — stale claims are always
    detectable, never silently accepted.

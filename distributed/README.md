@@ -3,7 +3,8 @@
 Eight packages for the mechanisms that make independent machines agree,
 share work, detect failure and stay consistent — each with the design
 decision made explicit in its doc comment and proven by a named test.
-End-to-end compositions live in [`DESIGNS.md`](DESIGNS.md).
+End-to-end compositions live in [`DESIGNS.md`](DESIGNS.md). If the
+vocabulary is new, read the [fundamentals](FUNDAMENTALS.md) first.
 
 ```bash
 go test -race ./distributed/...
@@ -38,6 +39,10 @@ set and write set must intersect (R + W > N), a read always observes the
 latest write; if R + W ≤ N a disjoint pair exists and the read is stale —
 not a bug, the price of not using consensus. Proved by **enumerating
 every admissible pair of sets**, not by assertion.
+
+**Limits.** Overlap alone is not linearizability: concurrent or failed
+writes, sloppy quorums and replica-set changes all need extra rules. See
+[design 1](DESIGNS.md#1-sharded-key-value-store-place-see-agree-retry).
 
 **Proving tests.**
 
@@ -89,6 +94,7 @@ shared work; in-flight entries are never mistaken for expired ones.
 | `TestSuccessIsCachedUntilTheTTLExpires` | the success window is exactly the TTL |
 | `TestWaiterCancellationDoesNotCancelTheExecution` | giving up doesn't kill the shared attempt |
 | `TestInFlightTracksEntries` | in-flight work is visible and countable |
+| `TestPanickingAttemptDoesNotWedgeTheKey` | a panic releases the key and wakes waiters |
 
 ## Election — [`election/`](election)
 
@@ -97,6 +103,10 @@ a candidate token sweeps the ring collecting `max(id)` among live nodes
 (dead ones skipped, so they cannot stall the ring), the originator
 announces the winner under a fresh **term** — stale claims become
 detectable — and every live node records the same leader and term.
+
+**Limits.** Liveness comes from a single in-process oracle and there is
+no majority rule, so this does **not** prevent split-brain across a real
+network partition. Compare with Raft below.
 
 **Proving tests.**
 
@@ -134,7 +144,7 @@ way.
 | `TestMergePrecedenceRules` | the convergence rule, as a truth table |
 | `TestRepeatedChurnConvergesEachTime` | kill/revive cycles keep climbing, never stick |
 
-## Raft (single-decree) — [`raft/`](raft)
+## Raft (core replicated log) — [`raft/`](raft)
 
 **Intent.** A replicated log that agrees on command order across
 crashing, partitioning machines: randomized (seeded) election timeouts

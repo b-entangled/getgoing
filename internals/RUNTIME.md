@@ -232,8 +232,9 @@ the default and added vectorized scanning on supported CPUs. On the
 repository's Go 1.26.4 toolchain, an A/B build can compare with
 `GOEXPERIMENT=nogreenteagc`. Experiment flags are not stable API; check
 the release notes and `go help build` for the exact compiler in use.
-Go 1.27 keeps Green Tea as the default; the legacy opt-out may be
-toolchain-specific and should only be used for a measured regression.
+The Go 1.26 release notes said the opt-out was expected to be removed in
+Go 1.27, and the Go 1.27 notes do not mention it, so do not depend on it
+after 1.26.
 
 ```bash
 go build -o service-greentea .
@@ -439,7 +440,14 @@ benchmarks to a new compiler:
 | Go 1.24 | New built-in map implementation based on Swiss Tables | Map-heavy workloads, latency and memory |
 | Go 1.25 | Green Tea collector available experimentally | A/B only with a controlled workload |
 | Go 1.26 | Green Tea becomes default; vectorized scan paths on supported amd64 CPUs; new reflect iterators | GC CPU, small-object-heavy heaps and reflection utilities |
-| Go 1.27 | Further small-object allocation specialization in the compiler/runtime | Allocation-heavy microbenchmarks and binary size |
+| Go 1.27 | Size-specialized allocation for some objects under 80 bytes (release notes: about 1% in real allocation-heavy programs, about 60 KB more binary; opt out with `GOEXPERIMENT=nosizespecializedmalloc`) | Allocation-heavy microbenchmarks and binary size |
+| Go 1.27 | `goroutineleak` profile generally available in `runtime/pprof` and `/debug/pprof/goroutineleak` | Run it where goroutine counts creep; it can miss leaks reachable from globals or runnable goroutines |
+
+Go 1.27 also changed the language and library: methods may declare their
+own type parameters (interface methods still may not), and
+`encoding/json` is now backed by `encoding/json/v2` while keeping v1
+behaviour. This repository's `go.mod` is on 1.26.4, so its code does not
+use either.
 
 Check the exact compiler selected by CI and production with
 `go version`, inspect build metadata with `go version -m ./binary`, and

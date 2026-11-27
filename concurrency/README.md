@@ -47,8 +47,9 @@ unit-tested without any goroutine at all (`TestStageIsPureSoItIsTestableWithoutG
 
 **The Go-specific decision.** The rules that keep pipelines leak-free:
 
-1. **The sender closes.** A receiver closing a channel it does not own
-   panics; ownership makes it a discipline you can audit.
+1. **The sender closes.** If a receiver closes a channel, the sender's
+   next send panics, as does a second close; single ownership makes the
+   rule something you can audit.
 2. **Every stage selects on `ctx.Done()`** so an early `break` by the
    consumer cancels upstream producers instead of stranding them
    (`TestCancellationStopsPipeline`).
@@ -194,7 +195,6 @@ cancels the rest, while the limit caps how many run at once.
 ```go
 g := taskgroup.WithLimit(ctx, 4)
 for _, u := range urls {
-    u := u
     g.Go(func(ctx context.Context) error { return fetch(ctx, u) })
 }
 

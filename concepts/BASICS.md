@@ -180,7 +180,7 @@ requiring `Add` is satisfied by `*Counter`, not by `Counter`.
 
 Closures capture variables, not snapshots; deferred-call arguments are
 evaluated when `defer` runs and deferred calls execute in LIFO order. The
-dedicated [`closures`](closures/README.md) and [`deferred`](deferred/README.md)
+dedicated [`closures`](closures/) and [`deferred`](deferred/)
 examples demonstrate the less obvious cases.
 
 ---
@@ -262,7 +262,7 @@ fmt.Println(w == nil) // false: it has dynamic type *bytes.Buffer
 Use a type assertion when one concrete behavior is required and a
 type-switch when several types are intentionally handled. Prefer
 interfaces with the fewest methods needed at the call site. The
-[`iface`](iface/README.md) notes cover method sets, typed nil and the
+[`iface`](iface/) notes cover method sets, typed nil and the
 runtime representation.
 
 ---
@@ -312,7 +312,7 @@ Use generics when the same algorithm applies to multiple concrete types;
 use an interface when the abstraction is about runtime behavior or when
 different implementations must be selected dynamically. Generics do not
 automatically make an abstraction faster: measure the compiled workload.
-See [`generics`](generics/README.md) for constraints, inference and
+See [`generics`](generics/) for constraints, inference and
 compile-time checks.
 
 ---

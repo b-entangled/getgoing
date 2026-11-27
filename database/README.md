@@ -555,16 +555,17 @@ copy and evict at page granularity. Fanout follows: a 16 KB node with
 short keys holds on the order of a thousand child pointers, so the tree
 gets very wide and very shallow.
 
-| Height (root→leaf) | Rows at fanout ~1000 | Nodes above the leaves | 16 KB node memory |
-|---|---|---|---|
-| 2 | ~10^6 | ~1,000 | ~16 MB |
-| 3 | ~10^9 | ~10^6 | ~16 GB |
-| 4 | ~10^12 | ~10^9 | ~16 TB |
+| Levels below the root | Leaf pages at fanout ~1000 | Rows at ~100 per leaf | Internal nodes | Internal-node memory (16 KB) |
+|---|---|---|---|---|
+| 2 | ~10^6 | ~10^8 | ~1,000 | ~16 MB |
+| 3 | ~10^9 | ~10^11 | ~10^6 | ~16 GB |
+| 4 | ~10^12 | ~10^14 | ~10^9 | ~16 TB |
 
-Read that with the hot set in mind: the root and its ~1000 children are
-about 16 MB and never leave memory, so a lookup descends pinned nodes in
-RAM and pays, at worst, one cold leaf read — while heights of three and
-four comfortably reach billions and trillions of rows. The read path is
+Read that with the hot set in mind: with two levels below the root, the
+root and its ~1000 children are about 16 MB and normally stay cached, so
+a lookup descends in RAM and pays, at worst, one cold leaf read — while
+three or four levels reach far beyond what one node usually stores. Row
+counts depend heavily on row and key size. The read path is
 *latch crabbing*: pin the root, binary-search the node, take the child's
 latch before releasing the parent's, and drop ancestor latches as soon
 as the path is safe.
@@ -589,8 +590,11 @@ read — and a secondary lookup into two, which is why a "simple lookup"
 on an HDD costs 10-20 ms. The rightmost leaf is a latch hot spot under
 concurrent inserts, showing up as buffer-page wait events rather than
 as CPU. Random insert keys cause split storms and leave the tree
-fragmented at half fill. Torn pages corrupt a node silently unless
-checksums are on, and both InnoDB's and PostgreSQL's must be *enabled*.
+fragmented at half fill. Checksums *detect* a torn or corrupt page;
+InnoDB has them on by default, PostgreSQL enables them by default only
+from version 18 (check `SHOW data_checksums`). *Repairing* torn writes
+is a separate job, done by InnoDB's doublewrite buffer and PostgreSQL's
+`full_page_writes`.
 Secondary indexes that silently include a heap fetch make "indexed"
 queries look inexplicably expensive.
 
@@ -674,8 +678,11 @@ need is an isolation level defined as a *set of anomalies* — these are
 prevented, those are permitted — plus a durability term meaning exactly
 what the fsync contract says and nothing more.
 
-**How.** Take ACID literally. **Atomicity** comes from the WAL: undo
-records let recovery roll back losers (entry 7). **Consistency** is
+**How.** Take ACID literally. **Atomicity** relies on logging and
+recovery (entry 7), but the mechanism differs: ARIES-style engines such
+as InnoDB undo losing transactions from undo records, while PostgreSQL
+has no undo log and simply never makes an uncommitted transaction's row
+versions visible. **Consistency** is
 yours — the engine enforces declared constraints and nothing about your
 invariants. **Isolation** is a menu of anomalies, not a vibe.
 **Durability** means an acknowledged commit survives a crash, which is
@@ -696,21 +703,32 @@ write:  UPDATE → new version recorded → row lock held until COMMIT
 commit: COMMIT → WAL record → fsync → advance xmin → release locks
 ```
 
-| Level | Dirty read | Non-repeatable | Phantom | Write skew |
-|---|---|---|---|---|
-| Read uncommitted | possible | possible | possible | possible |
-| Read committed | forbidden | possible | possible | possible |
-| Repeatable read | forbidden | forbidden | prevented | possible |
-| Serializable | forbidden | forbidden | forbidden | prevented |
+The SQL standard defines levels by which anomalies they must prevent:
+
+| Level (SQL standard) | Dirty read | Non-repeatable read | Phantom |
+|---|---|---|---|
+| Read uncommitted | possible | possible | possible |
+| Read committed | forbidden | possible | possible |
+| Repeatable read | forbidden | forbidden | possible |
+| Serializable | forbidden | forbidden | forbidden |
+
+Engines may be stricter than the standard, use the same name for
+different behaviour, and permit anomalies the standard never named, such
+as write skew. PostgreSQL treats read uncommitted as read committed. The
+[isolation guide](../concepts/TRANSACTIONS.md) works through each anomaly.
 
 The fine print matters. PostgreSQL's repeatable read is snapshot
 isolation: no phantoms appear inside the snapshot, but write skew — two
 transactions reading disjoint rows and writing conflicting ones — slips
 through, which is why real serializability needs SSI, which tracks
 read-write conflicts and aborts one side. MySQL's repeatable read
-closes the phantom hole with gap and next-key locks, a classic source
-of deadlocks. And locks do not vanish: deadlocks are found by building
-a wait-for graph, spotting the cycle and picking the youngest victim.
+(InnoDB) gives plain reads a consistent snapshot and uses gap and
+next-key locks for locking reads and writes, a classic source of
+deadlocks; mixing plain and locking reads can still expose newer rows.
+And locks do not vanish: engines detect deadlocks as cycles in a
+wait-for graph and abort a victim. Which one differs (InnoDB prefers the
+transaction that changed the fewest rows; PostgreSQL does not promise a
+choice), so applications must be ready to retry any of them.
 
 **Where it breaks.** Lost updates: read-modify-write under read
 committed without `SELECT FOR UPDATE` lets two sessions compute from
@@ -725,10 +743,12 @@ begins, makes an HTTP call, and lets the snapshot age behind it.
 explicit locking for read-modify-write, and keep transactions short.
 Metrics: deadlock counts, lock wait time, and the age of the oldest
 snapshot. In Go, `BeginTx(ctx, &sql.TxOptions{...})` sets isolation
-declaratively instead of racing a `SET` statement — and **a cancelled
-`context` does not roll the transaction back**: it stops waiting while
-the Tx and its connection stay held until you `defer tx.Rollback()`
-right after `Begin`.
+declaratively instead of racing a `SET` statement. The context given to
+`BeginTx` covers the whole transaction: **if it is cancelled,
+`database/sql` rolls the transaction back** and `Commit` returns an
+error. Without a cancellation nothing ends an abandoned `Tx`, so still
+`defer tx.Rollback()` right after `Begin`. An error from a `Commit` that
+was already in flight can leave the outcome unknown.
 
 ---
 

@@ -26,6 +26,7 @@ var sourceDocs = map[string]bool{
 	"sdesign/README.md":     true,
 	"distributed/README.md": true,
 	"compilers/README.md":   true,
+	"security/README.md":    true,
 }
 
 // sourceFile is one package source file ready to be rendered.

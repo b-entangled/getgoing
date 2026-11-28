@@ -33,6 +33,9 @@ Seven entries below carry a ★ — page cache, mmap, WAL, fsync, B-trees,
 LSM-trees and consistent backups — because they fail quietly, in
 production, at the worst possible moment.
 
+Access control, SQL injection, row-level security, encryption and audit
+are covered in [database security](../security/DATABASE.md).
+
 ---
 
 ## 1. The storage hierarchy every query walks

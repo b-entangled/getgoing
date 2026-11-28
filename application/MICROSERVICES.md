@@ -11,6 +11,9 @@ Use this guide with the [workload-specific scaling patterns](SCALE_PATTERNS.md),
 [application problems and solutions](README.md), and the existing
 [distributed-systems mechanisms](../distributed/README.md).
 
+For authentication, mutual TLS and authorization between services, see
+[microservice security](../security/MICROSERVICES.md).
+
 ## 1. What counts as a microservice?
 
 A service owns a cohesive business capability, exposes a versioned contract,

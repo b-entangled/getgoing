@@ -96,6 +96,29 @@ that larger architectures have to work within.
 9. [Location data](application/GEOLOCATION.md) — sensor collection,
    geospatial storage, nearby search, geofences and analytics.
 
+## Security track
+
+Read after web services and database internals; everything here also
+applies to the distributed and application tiers.
+
+1. [Security foundations](security/README.md) — vocabulary, principles,
+   threat modeling, cryptography, secrets, supply chain and the runnable
+   packages.
+2. [TLS and PKI](security/TLS.md) — the handshake, certificates, mutual
+   TLS, termination and debugging.
+3. [Authentication](security/AUTHENTICATION.md) — passwords, passkeys,
+   sessions, tokens, JWT and API keys.
+4. [OAuth 2.0 and OpenID Connect](security/OAUTH.md) — flows, PKCE, ID
+   tokens and sender-constrained tokens.
+5. [Authorization](security/AUTHORIZATION.md) — ACL, RBAC, ABAC, ReBAC
+   and multi-tenancy.
+6. [API security](security/API.md) — the OWASP API risks, injection, SSRF,
+   limits, CORS and webhooks.
+7. [Microservice security](security/MICROSERVICES.md) — TLS across hops,
+   workload identity, meshes and token propagation.
+8. [Database security](security/DATABASE.md) — privileges, injection,
+   row-level security, encryption and audit.
+
 ## 4. Composed and distributed systems
 
 Read the relevant mechanism first, then the end-to-end design that uses
@@ -165,6 +188,8 @@ progression as an offline-friendly reader on a device.
   program execution → Linux and
   networking → the hardware or service guides relevant to the project.
 - **Systems engineer:** tiers 2–4, then the GPU or LLM guides as needed.
+- **Backend security:** web services → the security track in order →
+  database security → microservice concepts.
 - **LLM inference engineer:** GPU internals → networking → database
   internals → LLM guide entries 9–16 and 18–25 → the vLLM guide.
 - **LLM fine-tuning / agent engineer:** LLM guide entries 1–8 and 17,

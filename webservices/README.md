@@ -9,7 +9,9 @@ each hop. It builds on [networking](../networking/README.md) and
 [`linux`](../linux/README.md) where sockets and packets enter the kernel.
 
 Read in order: service boundaries, HTTP, TLS, identity/authorization,
-gRPC, then the production security and reliability envelope.
+gRPC, then the production security and reliability envelope. The
+[security section](../security/README.md) covers TLS, authentication,
+OAuth, authorization and API security in much more depth.
 
 ---
 

@@ -16,8 +16,8 @@ blocks) and [`distributed/`](distributed/README.md) (distributed-system
 mechanisms). The [`application/`](application/README.md) guides apply those
 ideas to common product scaling problems and end-to-end designs.
 
-74 documented packages in total — 28 pattern packages, each with a different
-domain, and 46 companion packages — each with a package doc comment and a
+80 documented packages in total — 28 pattern packages, each with a different
+domain, and 52 companion packages — each with a package doc comment and a
 race-checked test suite that names the property it proves. The two
 design collections add [`DESIGNS.md`](sdesign/DESIGNS.md) files that
 compose them into end-to-end systems.
@@ -58,6 +58,12 @@ assumes: [data representation](concepts/DATA_REPRESENTATION.md),
 [durability and crash consistency](concepts/DURABILITY.md),
 [transactions and isolation](concepts/TRANSACTIONS.md) and
 [distributed systems fundamentals](distributed/FUNDAMENTALS.md).
+
+For **security**, start with the [security section](security/README.md):
+TLS, authentication, OAuth and OpenID Connect, authorization (RBAC, ABAC,
+ReBAC), API, microservice and database security, with runnable Go packages
+for password hashing, token verification, PKCE, authorization, webhook
+signatures and mutual TLS.
 
 Start with [reinforcement learning basics](rl/BASICS.md), then use the
 [deep reinforcement learning reference](rl/README.md) for major value-based,
@@ -294,6 +300,7 @@ concepts/       language features            (10 packages)
 mistakes/       pitfalls and their fixes     (8 packages)
 internals/      runtime behaviour, measured  (10 packages)
 compilers/      compiler reference + minilang compiler/assembler
+security/       security guides              (6 packages + guides)
 sdesign/        system-design blocks         (9 packages + DESIGNS)
 distributed/    distributed mechanisms       (8 packages + DESIGNS)
 application/    application scaling problems  (guides + DESIGNS)
